@@ -2,80 +2,27 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import ProductSelect from '@/components/basedata/ProductSelect.vue'
-import PurchaseImportDialog from '@/components/purchase/PurchaseImportDialog.vue'
 import PurchasePhotoImportDialog from '@/components/purchase/PurchasePhotoImportDialog.vue'
 import PurchaseWorkbookImportDialog from '@/components/purchase/PurchaseWorkbookImportDialog.vue'
-import type { PurchaseImportKind, PurchaseImportLine, PurchasePhotoDraft, PurchaseWorkbookDraft } from '@/api/purchase'
+import type { PurchasePhotoDraft } from '@/api/purchase'
 import RedFlushDialog from '@/components/doc/RedFlushDialog.vue'
 import CostAdjustDialog from '@/components/doc/CostAdjustDialog.vue'
 import DocDetailDrawer from '@/components/doc/DocDetailDrawer.vue'
 import { pageSuppliers, type Supplier } from '@/api/basedata'
 import {
-  cancelPurchaseOrder, closePurchaseOrder, confirmReceipt, createPurchaseOrder,
-  createReceipt, createReceiptFromPo, getPurchaseOrderItems, getReceipt,
-  listInTransit, listReceipts, pagePurchaseOrders, placePurchaseOrder, priceCheck,
+  confirmReceipt, createReceipt, getReceipt, listReceipts, priceCheck,
   updateReceipt, deleteReceiptDraft,
-  type InTransitRow, type PoItemRow, type PoVo, type PriceCheckResult,
-  type ReceiptDetail, type ReceiptListRow,
+  type PriceCheckResult, type ReceiptDetail, type ReceiptListRow,
 } from '@/api/purchase'
 
 /**
- * 采购页(M1-4,对照 mockup p4):
- * 订货单(在途/超期黄灯)→ 收货录入(应收/实收两列差异标注)→ 确认入库(自动过账+回写)。
- * 无订单直接录入为兜底通道;比价提示内嵌在录单行(涨幅>20% 黄灯)。
+ * 采购入库页:
+ * 按表格导入 / 拍照识别 / 直接录入库 → 核对数量与进价 → 确认入库(自动过账+更新价格本)。
+ * 比价提示内嵌在录单行(涨幅>20% 黄灯)。
  */
 
-// Excel 校验通过后回填已有录单表单，保存与过账仍走原有接口。
-const importVisible = ref(false)
 const workbookVisible = ref(false)
-const workbookSavedKeys = ref<string[]>([])
-const workbookSourceKey = ref('')
 const photoImportVisible = ref(false)
-const importKind = ref<PurchaseImportKind>('receipt')
-function openImport(kind: PurchaseImportKind) {
-  importKind.value = kind
-  workbookVisible.value = true
-}
-function applyWorkbook(draft: PurchaseWorkbookDraft) {
-  if (draft.kind === 'order') {
-    openPoForm()
-    poWorkbookSourceKey.value = draft.sourceKey
-    poForm.placeNow = false
-    poForm.remark = `拿货表：${draft.fileName} · 原表采购日期 ${draft.day.bizDate} · 原表金额 ¥${Number(draft.day.totalAmount).toFixed(2)} · 已核对销售商品关联`
-    poForm.items = draft.day.lines.map(line => ({ productId: line.productId, qtyOrdered: Number(line.qty), unitPrice: Number(line.unitPrice), hint: null }))
-    return
-  }
-  quickReceive()
-  workbookSourceKey.value = draft.sourceKey
-  receiveForm.bizDate = draft.day.bizDate
-  receiveForm.remark = `拿货表：${draft.fileName} · ${draft.day.bizDate} · 已核对销售商品关联`
-  receiveForm.rows = draft.day.lines.map(line => ({ productId: line.productId, productName: line.productName, skuCode: line.skuCode,
-    sourceName: line.sourceNames.join(' / '), qty: Number(line.qty), unitPrice: Number(line.unitPrice),
-    importedTotal: Number(line.totalPrice), expectQty: null, poItemId: null, hint: null,
-    remark: `原表第 ${line.sourceRows.join('、')} 行：${line.sourceNames.join(' / ')}` }))
-}
-function markWorkbookSaved() {
-  if (workbookSourceKey.value && !workbookSavedKeys.value.includes(workbookSourceKey.value)) workbookSavedKeys.value.push(workbookSourceKey.value)
-}
-function applyImport(rows: PurchaseImportLine[]) {
-  if (importKind.value === 'receipt') {
-    quickReceive()
-    receiveForm.rows = rows.map((r) => ({
-      productId: r.productId, productName: r.productName, skuCode: r.skuCode,
-      expectQty: null, qty: Number(r.qty), unitPrice: Number(r.unitPrice), poItemId: null, hint: null,
-      boxSpec: r.boxSpec == null ? null : Number(r.boxSpec),
-      boxCount: r.boxCount == null ? null : Number(r.boxCount),
-      boxPrice: r.boxPrice == null ? null : Number(r.boxPrice),
-      importedTotal: r.totalPrice == null ? null : Number(r.totalPrice),
-    }))
-  } else {
-    openPoForm()
-    poForm.placeNow = false
-    poForm.items = rows.map((r) => ({
-      productId: r.productId, qtyOrdered: Number(r.qty), unitPrice: r.unitPrice == null ? null : Number(r.unitPrice), hint: null,
-    }))
-  }
-}
 
 async function applyPhotoImport(draft: PurchasePhotoDraft) {
   quickReceive()
@@ -114,136 +61,12 @@ async function loadSuppliers() {
   supplierMap.value = Object.fromEntries(page.records.map((s) => [s.id!, s.supplierName]))
 }
 
-// ============================== 订货单列表 ==============================
-
-const orders = ref<PoVo[]>([])
-const orderTotal = ref(0)
-const orderQuery = reactive({ current: 1, size: 10, poStatus: '' })
-const orderLoading = ref(false)
-
-const ORDER_STATUS = ['', '草稿', '已下单', '部分到货', '已完成', '已取消']
-
-async function loadOrders() {
-  orderLoading.value = true
-  try {
-    const page = await pagePurchaseOrders({
-      current: orderQuery.current,
-      size: orderQuery.size,
-      poStatus: orderQuery.poStatus || undefined,
-    })
-    orders.value = page.records
-    orderTotal.value = page.total
-  } finally {
-    orderLoading.value = false
-  }
-}
-
-function orderStatusChip(status?: string) {
-  return { 草稿: 'c-gray', 已下单: 'c-blue', 部分到货: 'c-amber', 已完成: 'c-green', 已取消: 'c-gray' }[status || ''] || 'c-gray'
-}
-
 // ---------- 通用单据详情抽屉(P2-3,七律#3:入库单号可点) ----------
 const docDrawerVisible = ref(false)
 const docDrawerId = ref<number | null>(null)
 function openDocDrawer(docId: number) {
   docDrawerId.value = docId
   docDrawerVisible.value = true
-}
-
-async function doPlace(row: PoVo) {
-  await placePurchaseOrder(row.po.id!)
-  ElMessage.success(`订货单 ${row.po.poNo} 已下单,开始计入在途`)
-  refreshAll()
-}
-
-async function doCancel(row: PoVo) {
-  await ElMessageBox.confirm(`取消订货单 ${row.po.poNo}?未收过货才可取消。`, '取消订货单', { type: 'warning' })
-  await cancelPurchaseOrder(row.po.id!)
-  ElMessage.success('已取消')
-  refreshAll()
-}
-
-async function doClose(row: PoVo) {
-  await ElMessageBox.confirm(
-    `关闭订货单 ${row.po.poNo} 的剩余在途(${row.inTransitQty} 件)?关闭后不再等这批货,订单转已完成。`,
-    '关闭余量', { type: 'warning' },
-  )
-  await closePurchaseOrder(row.po.id!)
-  ElMessage.success('余量已关闭')
-  refreshAll()
-}
-
-// ---------- 订货单详情 ----------
-
-const poDetailVisible = ref(false)
-const poDetailRow = ref<PoVo | null>(null)
-const poDetailItems = ref<PoItemRow[]>([])
-
-async function openPoDetail(row: PoVo) {
-  poDetailRow.value = row
-  poDetailItems.value = await getPurchaseOrderItems(row.po.id!)
-  poDetailVisible.value = true
-}
-
-// ============================== 新建订货单 ==============================
-
-interface PoFormItem {
-  productId: number | null
-  qtyOrdered: number | null
-  unitPrice: number | null
-  hint?: PriceCheckResult | null
-}
-
-const poFormVisible = ref(false)
-const poSaving = ref(false)
-const poDraftId = ref<number | null>(null)
-const poWorkbookSourceKey = ref('')
-const poForm = reactive({
-  supplierId: null as number | null,
-  expectDate: '' as string,
-  remark: '',
-  items: [] as PoFormItem[],
-  placeNow: true,
-})
-
-function openPoForm() {
-  poDraftId.value = null
-  poWorkbookSourceKey.value = ''
-  poForm.supplierId = null
-  poForm.expectDate = ''
-  poForm.remark = ''
-  poForm.items = [{ productId: null, qtyOrdered: null, unitPrice: null, hint: null }]
-  poForm.placeNow = true
-  poFormVisible.value = true
-}
-
-function addPoItem() {
-  poForm.items.push({ productId: null, qtyOrdered: null, unitPrice: null, hint: null })
-}
-
-async function savePoForm() {
-  if (poSaving.value) return
-  if (!poForm.supplierId) return ElMessage.warning('请选择供应商')
-  const items = poForm.items
-  if (!items.length || items.some(i => !i.productId || !Number.isFinite(Number(i.qtyOrdered)) || Number(i.qtyOrdered) <= 0))
-    return ElMessage.warning('请补齐每一行的商品和订购数量，或移除空行')
-  poSaving.value = true
-  try {
-    const id = poDraftId.value ?? await createPurchaseOrder({
-      supplierId: poForm.supplierId,
-      expectDate: poForm.expectDate || null,
-      remark: poForm.remark || null,
-      items: items.map((i) => ({ productId: i.productId!, qtyOrdered: i.qtyOrdered!, unitPrice: i.unitPrice })),
-    })
-    poDraftId.value = id
-    if (poWorkbookSourceKey.value && !workbookSavedKeys.value.includes(poWorkbookSourceKey.value)) workbookSavedKeys.value.push(poWorkbookSourceKey.value)
-    if (poForm.placeNow) await placePurchaseOrder(id)
-    ElMessage.success(poForm.placeNow ? '订货单已下单(计入在途)' : '订货单已存草稿')
-    poFormVisible.value = false
-    refreshAll()
-  } catch {
-    // 请求层已提示错误；下单失败后保留草稿编号，重试不会重复建单。
-  } finally { poSaving.value = false }
 }
 
 // ============================== 比价提示(内嵌) ==============================
@@ -283,42 +106,29 @@ interface ReceiveRow {
 
 const receiveVisible = ref(false)
 const receiveSaving = ref(false)
-/** 收货中的草稿单(从订货单生成时非空;直录模式确认时才建单) */
+/** 收货中的草稿单(直录模式确认时才建单) */
 const receiveDocId = ref<number | null>(null)
 const receiveDocNo = ref('')
 const receiveForm = reactive({
   supplierId: null as number | null,
   purchaseOrderId: null as number | null,
-  poNo: '',
   bizDate: new Date().toISOString().slice(0, 10),
   remark: '',
   rows: [] as ReceiveRow[],
 })
 
-const receiveMode = computed(() => (receiveForm.purchaseOrderId ? '订单收货' : '直接录入'))
-
-/** 从订货单一键生成收货草稿(应收列带出,实收默认=应收) */
-async function startReceive(row: PoVo) {
-  const detail = await createReceiptFromPo(row.po.id!)
-  fillReceiveFromDetail(detail, row.po.poNo || '')
-  receiveVisible.value = true
-  refreshReceipts()
-}
-
 /** 打开已有草稿继续录 */
 async function resumeReceive(receipt: ReceiptListRow) {
   const detail = await getReceipt(receipt.id)
-  fillReceiveFromDetail(detail, '')
+  fillReceiveFromDetail(detail)
   receiveVisible.value = true
 }
 
-function fillReceiveFromDetail(detail: ReceiptDetail, poNo: string) {
-  workbookSourceKey.value = ''
+function fillReceiveFromDetail(detail: ReceiptDetail) {
   receiveDocId.value = detail.head.id
   receiveDocNo.value = detail.head.docNo
   receiveForm.supplierId = detail.head.supplierId ?? null
   receiveForm.purchaseOrderId = detail.head.purchaseOrderId ?? null
-  receiveForm.poNo = poNo
   receiveForm.bizDate = detail.head.bizDate
   receiveForm.remark = detail.head.remark || ''
   receiveForm.rows = detail.items.map((i) => ({
@@ -335,14 +145,12 @@ function fillReceiveFromDetail(detail: ReceiptDetail, poNo: string) {
   }))
 }
 
-/** 无订单直接录入(兜底) */
+/** 直接录入采购入库单 */
 function quickReceive() {
-  workbookSourceKey.value = ''
   receiveDocId.value = null
   receiveDocNo.value = ''
   receiveForm.supplierId = null
   receiveForm.purchaseOrderId = null
-  receiveForm.poNo = ''
   receiveForm.bizDate = new Date().toISOString().slice(0, 10)
   receiveForm.remark = ''
   receiveForm.rows = [{ productId: null, expectQty: null, qty: null, unitPrice: null, poItemId: null, hint: null }]
@@ -396,7 +204,7 @@ function buildReceiptPayload() {
   }
 }
 
-/** 确认入库:草稿保存 → 确认(自动过账库存 + 回写订货单已收量) */
+/** 确认入库:草稿保存 → 确认(自动过账库存) */
 async function saveAndConfirm() {
   if (receiveSaving.value) return
   if (!receiveForm.supplierId) return ElMessage.warning('请选择供应商')
@@ -422,10 +230,9 @@ async function saveAndConfirm() {
       receiveDocNo.value = detail.head.docNo
     }
     const confirmed = await confirmReceipt(docId!)
-    markWorkbookSaved()
-    ElMessage.success(`已确认入库 ${confirmed.head.docNo}:库存已过账${receiveForm.purchaseOrderId ? ',订货单已收量已回写' : ''}`)
+    ElMessage.success(`已确认入库 ${confirmed.head.docNo}:库存已过账`)
     receiveVisible.value = false
-    refreshAll()
+    refreshReceipts()
   } catch {
     // 请求层已展示错误；保留已生成的草稿编号，重试时更新原草稿。
   } finally {
@@ -450,7 +257,6 @@ async function saveDraftOnly() {
       receiveDocNo.value = detail.head.docNo
     }
     ElMessage.success('草稿已保存,可稍后确认入库')
-    markWorkbookSaved()
     receiveVisible.value = false
     refreshReceipts()
   } catch {
@@ -507,7 +313,7 @@ async function confirmFromList(row: ReceiptListRow) {
   await ElMessageBox.confirm(`确认入库 ${row.docNo}?确认后库存自动过账,单据不可再改(只能红冲)。`, '确认入库', { type: 'warning' })
   await confirmReceipt(row.id)
   ElMessage.success('已确认入库')
-  refreshAll()
+  refreshReceipts()
 }
 
 function docStatusChip(status: string) {
@@ -532,47 +338,33 @@ function openCostAdjust() {
 
 function afterReverse() {
   receiptDetailVisible.value = false
-  refreshAll()
-}
-
-// ============================== 在途汇总 ==============================
-
-const inTransitRows = ref<InTransitRow[]>([])
-
-async function refreshInTransit() {
-  inTransitRows.value = await listInTransit()
-}
-
-function refreshAll() {
-  loadOrders()
   refreshReceipts()
-  refreshInTransit()
 }
 
 onMounted(() => {
   loadSuppliers()
-  refreshAll()
+  refreshReceipts()
 })
 </script>
 
 <template>
   <div class="ledger-page">
-    <div class="ledger-crumb">园区小卖 ERP / 采购</div>
+    <div class="ledger-crumb">园区小卖 ERP / 采购入库</div>
     <div class="ledger-title">
-      <h2>采购 · 订货与入库</h2>
+      <h2>采购入库</h2>
       <span class="sub">上传送货单/拿货表，按原表样式核对：绿色自动匹配，红色手动绑定后直接入库</span>
     </div>
     <p class="ledger-note">
-      采购表格点<b>「按表格导入」</b>，按送货单明细表集中核对（绿色自动匹配、红色手动绑定修改）后整表入库；手写单可用<b>「拍照识别」</b>，也可<b>「直接录入库」</b>手填。尚未收货时使用下方的<b>订货单</b>。
+      采购表格点<b>「按表格导入」</b>，按送货单明细表集中核对（绿色自动匹配、红色手动绑定修改）后整表入库；手写单可用<b>「拍照识别」</b>，也可<b>「直接录入库」</b>手填。
     </p>
 
     <!-- 编号流程条(设计七律#2) -->
     <div class="flow-strip">
-      <div class="flow-step on">① 录入 / 下单<span class="mini">直接录入库,或先下订货单</span></div>
+      <div class="flow-step on">① 导入 / 录单<span class="mini">按表格导入、拍照识别或直接录入库</span></div>
       <div class="flow-arrow">→</div>
-      <div class="flow-step on">② 到货点数<span class="mini">应收/实收两列,差异标注</span></div>
+      <div class="flow-step on">② 核对明细<span class="mini">核对商品、实收数量与进货单价</span></div>
       <div class="flow-arrow">→</div>
-      <div class="flow-step on">③ 确认入库<span class="mini">自动过账库存+回写订单</span></div>
+      <div class="flow-step on">③ 确认入库<span class="mini">自动过账库存+更新采购价格本</span></div>
     </div>
 
     <!-- 入库单历史 -->
@@ -581,7 +373,7 @@ onMounted(() => {
         📥 采购入库单 <span class="hint">删除已入库单据时，会先核对库存和金额，再撤销入库</span>
         <span style="margin-left: auto; display: flex; gap: 8px">
           <el-button size="small" @click="photoImportVisible = true">📷 拍照识别</el-button>
-          <el-button size="small" @click="openImport('receipt')">按表格导入</el-button>
+          <el-button size="small" @click="workbookVisible = true">按表格导入</el-button>
           <el-button type="primary" size="small" @click="quickReceive">⚡ 直接录入库</el-button>
         </span>
       </h3>
@@ -629,137 +421,14 @@ onMounted(() => {
       </el-table>
     </div>
 
-    <!-- 订货单列表 -->
-    <div class="ledger-card">
-      <h3>
-        📋 订货单(可选)<span class="hint">先下单、到货再点数收货时用;超期未到亮黄灯</span>
-        <span style="margin-left: auto; display: flex; gap: 8px">
-          <el-button size="small" @click="openImport('receipt')">表格导入（支持拿货表）</el-button>
-          <el-button size="small" @click="openPoForm">＋ 新建订货单</el-button>
-        </span>
-      </h3>
-      <div style="margin-bottom: 10px; display: flex; gap: 6px">
-        <span
-          v-for="s in ORDER_STATUS" :key="s"
-          class="chip filter-chip" :class="[orderQuery.poStatus === s ? 'active' : '', s === '' ? 'c-gray' : orderStatusChip(s)]"
-          @click="orderQuery.poStatus = s; orderQuery.current = 1; loadOrders()"
-        >{{ s === '' ? '全部' : s }}</span>
-      </div>
-      <el-table v-loading="orderLoading" :data="orders" size="small">
-        <el-table-column label="单号" width="150">
-          <template #default="{ row }"><span class="num">{{ row.po.poNo }}</span></template>
-        </el-table-column>
-        <el-table-column label="供应商" min-width="110">
-          <template #default="{ row }">{{ supplierMap[row.po.supplierId] || row.po.supplierId }}</template>
-        </el-table-column>
-        <el-table-column label="预计到货" width="130">
-          <template #default="{ row }">
-            <span class="num">{{ row.po.expectDate || '—' }}</span>
-            <span v-if="row.overdue" class="chip c-amber" style="margin-left: 4px">⏰ 超期</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="状态" width="90">
-          <template #default="{ row }">
-            <span class="chip" :class="orderStatusChip(row.po.poStatus)">{{ row.po.poStatus }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="品项" width="60" align="right">
-          <template #default="{ row }"><span class="num">{{ row.itemCount }}</span></template>
-        </el-table-column>
-        <el-table-column label="订购" width="70" align="right">
-          <template #default="{ row }"><span class="num">{{ Number(row.qtyOrdered) }}</span></template>
-        </el-table-column>
-        <el-table-column label="已收" width="70" align="right">
-          <template #default="{ row }"><span class="num">{{ Number(row.qtyReceived) }}</span></template>
-        </el-table-column>
-        <el-table-column label="在途" width="80" align="right">
-          <template #default="{ row }">
-            <b class="num" :style="Number(row.inTransitQty) > 0 ? 'color: var(--blue)' : ''">{{ Number(row.inTransitQty) }}</b>
-          </template>
-        </el-table-column>
-        <el-table-column label="预计金额" width="90" align="right">
-          <template #default="{ row }"><span class="num">¥{{ Number(row.po.totalAmount).toFixed(2) }}</span></template>
-        </el-table-column>
-        <el-table-column label="操作" width="230">
-          <template #default="{ row }">
-            <el-button link type="primary" size="small" @click="openPoDetail(row)">详情</el-button>
-            <el-button v-if="row.po.poStatus === '草稿'" link type="primary" size="small" @click="doPlace(row)">下单</el-button>
-            <el-button v-if="['已下单', '部分到货'].includes(row.po.poStatus)" link type="success" size="small" @click="startReceive(row)">📥 收货</el-button>
-            <el-button v-if="['草稿', '已下单'].includes(row.po.poStatus)" link type="danger" size="small" @click="doCancel(row)">取消</el-button>
-            <el-button v-if="row.po.poStatus === '部分到货'" link type="warning" size="small" @click="doClose(row)">关闭余量</el-button>
-          </template>
-        </el-table-column>
-      </el-table>
-      <el-pagination
-        v-model:current-page="orderQuery.current" :page-size="orderQuery.size" :total="orderTotal"
-        layout="prev, pager, next, total" style="margin-top: 10px; justify-content: flex-end"
-        @current-change="loadOrders"
-      />
-          <div class="mini" style="margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--line)">
-        🚚 <b>在途</b>(已下单未收到的货 = Σ订购 − 已收):
-      <template v-if="inTransitRows.length">
-        <span v-for="row in inTransitRows" :key="row.productId" class="chip c-blue" style="margin: 0 8px 6px 0; font-size: 12px">
-          {{ row.productName || row.productId }} <b class="num">×{{ Number(row.inTransitQty) }}</b>
-        </span>
-      </template>
-      <span v-else class="mini">当前无在途货(没有等着到货的订货单)</span>
-      </div>
-
-    </div>
-
     <p class="ledger-foot-note">— 采购价历史自动从入库单聚合成「价格本」,录单时同品比价、涨幅超 20% 亮黄灯 —</p>
 
-    <!-- 新建订货单 -->
-    <el-dialog v-model="poFormVisible" title="➕ 新建订货单(草稿级不进账,下单后开始计在途)" width="760px" :close-on-click-modal="false" :show-close="!poSaving" :close-on-press-escape="!poSaving">
-      <el-alert v-if="poWorkbookSourceKey" type="info" :closable="false" style="margin-bottom: 12px" title="已带入原表对应日期的商品，默认仅保存订货单草稿。预计到货日请按实际计划填写；原表日期与金额保留在备注。" />
-      <el-alert v-if="poDraftId" type="warning" :closable="false" style="margin-bottom: 12px" :title="`草稿 ${poDraftId} 已保存，可重试下单；本次明细已锁定，避免重复建单。`" />
-      <el-form :disabled="poSaving || !!poDraftId">
-      <div style="display: flex; gap: 14px; margin-bottom: 12px">
-        <div style="flex: 1">
-          <div class="mini" style="margin-bottom: 4px">供应商</div>
-          <el-select v-model="poForm.supplierId" placeholder="选供应商" style="width: 100%">
-            <el-option v-for="s in suppliers" :key="s.id" :value="s.id!" :label="s.supplierName" />
-          </el-select>
-        </div>
-        <div>
-          <div class="mini" style="margin-bottom: 4px">预计到货日(超期未到会亮黄灯)</div>
-          <el-date-picker v-model="poForm.expectDate" type="date" value-format="YYYY-MM-DD" placeholder="选日期" />
-        </div>
-      </div>
-      <table class="entry-table">
-        <thead><tr><th style="width: 44%">商品</th><th>订购数量</th><th>预计单价 ¥</th><th style="width: 30%">比价提示</th><th /></tr></thead>
-        <tbody>
-          <tr v-for="(item, idx) in poForm.items" :key="idx">
-            <td><ProductSelect v-model="item.productId" @update:model-value="checkPrice(item, poForm.supplierId)" /></td>
-            <td><el-input-number v-model="item.qtyOrdered" :min="0.001" :controls="false" style="width: 90px" /></td>
-            <td><el-input-number v-model="item.unitPrice" :min="0" :precision="4" :controls="false" style="width: 90px" @change="checkPrice(item, poForm.supplierId)" /></td>
-            <td>
-              <span v-if="item.hint" class="mini" :class="{ 'price-warn': item.hint.warn }">
-                {{ item.hint.warn ? '⚠️ ' : '' }}{{ hintText(item.hint) }}
-              </span>
-            </td>
-            <td><el-button link type="danger" @click="poForm.items.splice(idx, 1)">✕</el-button></td>
-          </tr>
-        </tbody>
-      </table>
-      <el-button link type="primary" @click="addPoItem">＋ 添加一行</el-button>
-      <div style="margin-top: 10px; display: flex; align-items: center; gap: 16px">
-        <el-input v-model="poForm.remark" placeholder="备注(可空)" style="flex: 1" />
-        <el-checkbox v-model="poForm.placeNow">保存后立即下单(计入在途)</el-checkbox>
-      </div>
-      </el-form>
-      <template #footer>
-        <el-button :disabled="poSaving" @click="poFormVisible = false">取消</el-button>
-        <el-button type="primary" :loading="poSaving" @click="savePoForm">{{ poDraftId ? '重试下单' : '保存订货单' }}</el-button>
-      </template>
-    </el-dialog>
-
-    <!-- 收货录入(应收/实收两列) -->
+    <!-- 采购入库录入 -->
     <el-dialog v-model="receiveVisible" width="min(1080px, 96vw)" :close-on-click-modal="false">
       <template #header>
-        <b>📥 收货录入 · {{ receiveMode }}</b>
+        <b>📥 采购入库录入</b>
         <span class="mini" style="margin-left: 10px">
-          {{ receiveDocNo ? `单号 ${receiveDocNo}` : '确认时自动生成单号' }}{{ receiveForm.poNo ? ` · 来自订货单 ${receiveForm.poNo}` : '' }}
+          {{ receiveDocNo ? `单号 ${receiveDocNo}` : '确认时自动生成单号' }}
         </span>
       </template>
       <el-alert v-if="receiveForm.rows.some((row) => row.boxSpec != null)" type="info" :closable="false" show-icon style="margin-bottom: 12px">
@@ -819,7 +488,7 @@ onMounted(() => {
         <b class="num" style="color: var(--green)">合计 ¥{{ receiveTotal.toFixed(2) }}</b>
       </div>
       <p class="mini" style="margin-top: 8px">
-        💡 实收≠应收会自动标注差异并<b>按实收入账</b>;确认入库后:仓库账 +、订货单已收量回写(全收=已完成/部分=部分到货)、进价变动自动写价格本。
+        💡 确认入库后：仓库账自动增加、进价变动自动写入采购价格本。
       </p>
       <template #footer>
         <el-button :disabled="receiveSaving" @click="receiveVisible = false">关闭</el-button>
@@ -828,52 +497,19 @@ onMounted(() => {
       </template>
     </el-dialog>
 
-    <!-- 订货单详情 -->
-    <el-dialog v-model="poDetailVisible" :title="`订货单 ${poDetailRow?.po.poNo || ''} · ${poDetailRow?.po.poStatus || ''}`" width="640px">
-      <p class="mini" style="margin-top: 0">
-        供应商:{{ supplierMap[poDetailRow?.po.supplierId || 0] || '—' }} ·
-        预计到货:{{ poDetailRow?.po.expectDate || '—' }}
-        <span v-if="poDetailRow?.overdue" class="chip c-amber" style="margin-left: 4px">⏰ 超期</span>
-        · 在途 <b class="num">{{ Number(poDetailRow?.inTransitQty || 0) }}</b> 件
-      </p>
-      <el-table :data="poDetailItems" size="small">
-        <el-table-column label="商品" min-width="180">
-          <template #default="{ row }">{{ row.skuCode }} · {{ row.productName }}</template>
-        </el-table-column>
-        <el-table-column label="订购" width="80" align="right">
-          <template #default="{ row }"><span class="num">{{ Number(row.qtyOrdered) }}</span></template>
-        </el-table-column>
-        <el-table-column label="已收" width="80" align="right">
-          <template #default="{ row }"><span class="num">{{ Number(row.qtyReceived) }}</span></template>
-        </el-table-column>
-        <el-table-column label="在途" width="80" align="right">
-          <template #default="{ row }"><b class="num">{{ Number(row.qtyOrdered) - Number(row.qtyReceived) }}</b></template>
-        </el-table-column>
-        <el-table-column label="预计单价" width="90" align="right">
-          <template #default="{ row }"><span class="num">¥{{ Number(row.unitPrice).toFixed(2) }}</span></template>
-        </el-table-column>
-      </el-table>
-    </el-dialog>
-
-    <!-- 入库单详情(应收/实收) -->
+    <!-- 入库单详情 -->
     <el-dialog v-model="receiptDetailVisible" :title="`📄 ${receiptDetail?.head.docNo || ''} · ${receiptDetail?.head.docStatus || ''}`" width="680px">
       <p class="mini" style="margin-top: 0">
         日期:{{ receiptDetail?.head.bizDate }} · 供应商:{{ supplierMap[receiptDetail?.head.supplierId || 0] || '—' }}
-        <span v-if="receiptDetail?.head.purchaseOrderId"> · 来自订货单 #{{ receiptDetail?.head.purchaseOrderId }}</span>
         · 合计 <b class="num">¥{{ Number(receiptDetail?.head.totalAmount || 0).toFixed(2) }}</b>
       </p>
       <el-table :data="receiptDetail?.items || []" size="small">
         <el-table-column label="商品" min-width="180">
           <template #default="{ row }">{{ row.skuCode }} · {{ row.productName }}</template>
         </el-table-column>
-        <el-table-column label="应收" width="80" align="right">
-          <template #default="{ row }"><span class="num">{{ row.expectQty == null ? '—' : Number(row.expectQty) }}</span></template>
-        </el-table-column>
-        <el-table-column label="实收" width="90" align="right">
+        <el-table-column label="数量" width="90" align="right">
           <template #default="{ row }">
-            <span class="num" :style="row.expectQty != null && Number(row.qty) !== Number(row.expectQty) ? 'color: var(--red); font-weight: 700' : ''">
-              {{ Number(row.qty) }}
-            </span>
+            <span class="num">{{ Number(row.qty) }}</span>
           </template>
         </el-table-column>
         <el-table-column label="单价" width="90" align="right">
@@ -904,8 +540,7 @@ onMounted(() => {
       :product-names="reverseProductNames" @done="afterReverse"
     />
 
-    <PurchaseImportDialog v-model="importVisible" :kind="importKind" @import="applyImport" />
-    <PurchaseWorkbookImportDialog v-model="workbookVisible" :saved-keys="workbookSavedKeys" :initial-kind="importKind" :suppliers="suppliers" @completed="refreshAll" @import="applyWorkbook" @legacy-order="importKind = 'order'; importVisible = true" />
+    <PurchaseWorkbookImportDialog v-model="workbookVisible" :suppliers="suppliers" @completed="refreshReceipts" />
     <PurchasePhotoImportDialog v-model="photoImportVisible" :suppliers="suppliers" @import="applyPhotoImport" />
 
     <!-- 通用单据详情抽屉(P2-3:入库单号点开即达) -->

@@ -3,14 +3,13 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
-  adoptPlan, clearanceAlerts, ignorePlan, machineSuggestions, planDetail, purchaseSuggestions, recalc,
+  clearanceAlerts, ignorePlan, machineSuggestions, planDetail, purchaseSuggestions, recalc,
   type ClearanceAlertRow, type PlanDetailResp, type PlanRow, type SuggestionsResp,
 } from '@/api/replenish'
 import {
-  getGlobalReplenishConfig, pageSuppliers, saveReplenishConfig,
-  type ReplenishConfig, type Supplier,
+  getGlobalReplenishConfig, saveReplenishConfig,
+  type ReplenishConfig,
 } from '@/api/basedata'
-import { createPurchaseOrder } from '@/api/purchase'
 import { generateTickets } from '@/api/prekit'
 
 /**
@@ -102,7 +101,6 @@ async function doGeneratePrekit() {
 
 // ---------- 仓库侧 ----------
 const purchaseRows = computed(() => (purchaseData.value?.rows ?? []).filter((r) => r.planStatus !== '已忽略'))
-const purchaseSelection = ref<PlanRow[]>([])
 const purchaseTotalBoxes = computed(() =>
   purchaseRows.value.reduce((s, r) => {
     const d = detailOf(r)
@@ -180,49 +178,6 @@ async function saveCfg() {
   }
 }
 
-// ---------- 仓库侧:一键转订货单(真通 M1-4 purchase) ----------
-const poVisible = ref(false)
-const poSaving = ref(false)
-const poSupplierId = ref<number | null>(null)
-const suppliers = ref<Supplier[]>([])
-async function openPoDialog() {
-  if (purchaseSelection.value.length === 0) {
-    ElMessage.warning('先勾选要采购的商品行')
-    return
-  }
-  const page = await pageSuppliers({ size: 100 })
-  suppliers.value = page.records
-  poSupplierId.value = suppliers.value[0]?.id ?? null
-  poVisible.value = true
-}
-async function createPo() {
-  if (!poSupplierId.value) {
-    ElMessage.warning('请选择供应商')
-    return
-  }
-  poSaving.value = true
-  try {
-    const poId = await createPurchaseOrder({
-      supplierId: poSupplierId.value,
-      remark: `AI 补货建议转订货单(建议日 ${purchaseData.value?.planDate ?? ''})`,
-      items: purchaseSelection.value.map((r) => ({
-        productId: r.productId,
-        qtyOrdered: Number(r.boxRoundQty ?? r.suggestQty),
-      })),
-    })
-    for (const r of purchaseSelection.value) await adoptPlan(r.id)
-    poVisible.value = false
-    await load()
-    await ElMessageBox.confirm(
-      `订货单草稿已生成(${purchaseSelection.value.length} 个商品,整箱数量已带入),去采购页下单?`,
-      '✅ 已转订货单', { confirmButtonText: '去采购页', cancelButtonText: '留在本页', type: 'success' },
-    ).then(() => router.push('/purchase')).catch(() => undefined)
-    void poId
-  } finally {
-    poSaving.value = false
-  }
-}
-
 // ---------- 小工具 ----------
 const trim = (v: number | string | null | undefined) =>
   v == null ? '—' : Number(v).toLocaleString(undefined, { maximumFractionDigits: 1 })
@@ -250,7 +205,7 @@ const trim = (v: number | string | null | undefined) =>
           <span :class="{ cur: isStale }">① 每早导入昨日数据</span>
           <span :class="{ cur: !isStale }">② 重新计算</span>
           <span>③ 机器侧:照单补满货道 → 生成配货单</span>
-          <span>④ 仓库侧:缺口一键转订货单</span>
+          <span>④ 仓库侧:按采购建议去采购入库</span>
         </div>
       </template>
     </el-alert>
@@ -429,14 +384,13 @@ const trim = (v: number | string | null | undefined) =>
             </p>
           </el-collapse-item>
         </el-collapse>
-        <el-empty v-if="purchaseRows.length === 0" description="暂无采购建议:仓库 + 机内 + 在途都够撑一个周期" />
+        <el-empty v-if="purchaseRows.length === 0" description="暂无采购建议:仓库 + 机内库存都够撑一个周期" />
         <el-card v-else shadow="never">
           <h3 style="font-family: var(--serif); margin: 0 0 10px">
             ⛺ 仓库不够了 · 采购建议
-            <span class="hint">S = 日均×(R+L) + 安全库存 · 已扣仓库/机内/在途 · 按整箱换算</span>
+            <span class="hint">S = 日均×(R+L) + 安全库存 · 已扣仓库/机内库存 · 按整箱换算</span>
           </h3>
-          <el-table :data="purchaseRows" size="small" @selection-change="purchaseSelection = $event">
-            <el-table-column type="selection" width="40" :selectable="() => !isStale" />
+          <el-table :data="purchaseRows" size="small">
             <el-table-column label="商品" min-width="170">
               <template #default="{ row }">
                 <b class="name-link" @click="router.push(`/products/${row.productId}`)">{{ row.productName }} ↗</b>
@@ -448,7 +402,7 @@ const trim = (v: number | string | null | undefined) =>
             <el-table-column label="日均卖" align="right" width="80">
               <template #default="{ row }"><span class="num">{{ trim(row.avgDaily) }}</span></template>
             </el-table-column>
-            <el-table-column label="现有(仓+机+在途)" align="right" width="115">
+            <el-table-column label="现有(仓+机)" align="right" width="115">
               <template #default="{ row }"><span class="num">{{ trim(row.currentQty) }}</span></template>
             </el-table-column>
             <el-table-column label="补到水位 S" align="right" width="90">
@@ -477,10 +431,10 @@ const trim = (v: number | string | null | undefined) =>
             </el-table-column>
           </el-table>
           <div class="flex items-center gap-12px mt-12px">
-            <el-button type="primary" :disabled="isStale || purchaseSelection.length === 0" @click="openPoDialog">
-              🧾 一键转订货单(已勾 {{ purchaseSelection.length }} 行)
+            <el-button type="primary" @click="router.push('/purchase')">
+              🚛 去采购入库
             </el-button>
-            <span class="mini">合计约 {{ purchaseTotalBoxes }} 箱 · 转单后建议行标「已采纳」,收货入库走采购页</span>
+            <span class="mini">合计约 {{ purchaseTotalBoxes }} 箱 · 到货后在采购入库页导表或直接录入库</span>
           </div>
           <p class="mini mt-8px">
             💰 预计花费 · 参考供应商(按最近一次进价估算 + 上次从谁家拿的):<span class="chip c-gray">里程碑 3 开放</span>(钱账/供应商往来上线后每行点亮)
@@ -527,7 +481,7 @@ const trim = (v: number | string | null | undefined) =>
         </el-tab-pane>
         <el-tab-pane label="原始数据" name="raw">
           <pre class="raw-json">{{ processData?.llm?.inputDigest ?? processData?.plan?.formulaJson ?? '(无)' }}</pre>
-          <p class="mini">💾 数据源:sale_record 出货明细(正常+兑换)· 货道档案 · 库存流水 · 订货单在途</p>
+          <p class="mini">💾 数据源:sale_record 出货明细(正常+兑换)· 货道档案 · 库存流水</p>
         </el-tab-pane>
       </el-tabs>
     </el-dialog>
@@ -561,28 +515,6 @@ const trim = (v: number | string | null | undefined) =>
       <template #footer>
         <el-button @click="cfgVisible = false">取消</el-button>
         <el-button type="primary" :loading="cfgSaving" @click="saveCfg">保存</el-button>
-      </template>
-    </el-dialog>
-
-    <!-- ============ 转订货单弹窗 ============ -->
-    <el-dialog v-model="poVisible" width="520px" title="🧾 转订货单(草稿)">
-      <p class="mini mb-8px">勾选的 {{ purchaseSelection.length }} 个商品按<b>整箱数量</b>带入订货单草稿;单价在采购页录单时比价填写。</p>
-      <el-form label-width="80px" size="small">
-        <el-form-item label="供应商">
-          <el-select v-model="poSupplierId" style="width: 100%" placeholder="选择供应商">
-            <el-option v-for="s in suppliers" :key="s.id" :label="s.supplierName" :value="s.id!" />
-          </el-select>
-        </el-form-item>
-      </el-form>
-      <el-table :data="purchaseSelection" size="small" max-height="240">
-        <el-table-column prop="productName" label="商品" />
-        <el-table-column label="数量" align="right" width="120">
-          <template #default="{ row }">{{ trim(row.boxRoundQty ?? row.suggestQty) }} {{ row.unit }}</template>
-        </el-table-column>
-      </el-table>
-      <template #footer>
-        <el-button @click="poVisible = false">取消</el-button>
-        <el-button type="primary" :loading="poSaving" @click="createPo">生成订货单草稿</el-button>
       </template>
     </el-dialog>
   </div>

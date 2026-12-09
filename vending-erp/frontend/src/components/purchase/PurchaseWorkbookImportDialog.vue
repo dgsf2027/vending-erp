@@ -1,26 +1,21 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import ProductSelect from '@/components/basedata/ProductSelect.vue'
 import ProductFormDialog from '@/components/basedata/ProductFormDialog.vue'
-import LegacyDialog from './PurchaseWorkbookLegacyDialog.vue'
 import { getProduct, type Product, type Supplier } from '@/api/basedata'
 import {
   previewSimplePurchase, commitSimplePurchase, purchaseWorkbookTemplate,
   type PurchaseSimplePreview, type PurchaseStockChoice, type PurchaseStockGroup,
-  type PurchaseWorkbookDraft, type PurchaseImportKind, type PurchaseWorkbookRow,
-  type PurchaseWorkbookSection,
+  type PurchaseWorkbookRow, type PurchaseWorkbookSection,
 } from '@/api/purchase'
 
-const props = defineProps<{ modelValue: boolean; savedKeys: string[]; initialKind: PurchaseImportKind; suppliers: Supplier[] }>()
+defineProps<{ modelValue: boolean; suppliers: Supplier[] }>()
 const emit = defineEmits<{
   (e: 'update:modelValue', value: boolean): void
-  (e: 'import', draft: PurchaseWorkbookDraft): void
-  (e: 'legacy-order'): void
   (e: 'completed'): void
 }>()
 
-const advanced = ref(false)
 const busy = ref(false)
 const error = ref('')
 const input = ref<HTMLInputElement>()
@@ -66,10 +61,6 @@ function onProductCreated(saved?: Product) {
   if (!targetRow || !saved?.id) return
   bindRow(targetRow, saved.id, { skuCode: saved.skuCode, productName: saved.productName })
 }
-
-watch(() => props.modelValue, open => {
-  if (open) advanced.value = props.initialKind === 'order'
-})
 
 const preview = computed(() => data.value?.preview)
 const done = computed(() => completed.value.length > 0 || !!data.value?.receiptIds.length)
@@ -371,17 +362,7 @@ async function download() {
 </script>
 
 <template>
-  <LegacyDialog
-    v-if="advanced"
-    :model-value="modelValue"
-    :saved-keys="savedKeys"
-    initial-kind="order"
-    @update:model-value="emit('update:modelValue', $event)"
-    @import="emit('import', $event)"
-    @legacy-order="emit('legacy-order')"
-  />
   <el-dialog
-    v-else
     :model-value="modelValue"
     title="采购入库 · 按表格导入"
     width="min(1240px, 96vw)"
@@ -400,9 +381,6 @@ async function download() {
         <input ref="input" type="file" accept=".xls,.xlsx" hidden @change="upload">
         <el-button :disabled="busy" @click="download">下载模板</el-button>
         <span class="muted">{{ preview?.fileName || '支持送货单整理表及拿货原表；绿色=系统已自动匹配，红色=未匹配可手动绑定' }}</span>
-        <el-button v-if="!done" class="advanced-link" link :disabled="busy" @click="advanced = true">
-          尚未收到货？改用订货单导入
-        </el-button>
       </div>
 
       <el-alert v-if="error" type="error" :closable="false" :title="error" show-icon class="mb-10px" />
