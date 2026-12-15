@@ -64,22 +64,10 @@ const channels: Channel[] = [
     relatedPath: '/reports', relatedLabel: '查看销售报表',
   },
   {
-    key: 'replenishment', name: '补货导入', path: '/import/replenishment',
-    type: '系统补货记录',
-    icon: '🚚',
-    title: '通道② · 补货导入',
-    desc: '导入设备补货记录，核对后生成出库上架或退库单。',
-    purpose: '从后台导出《系统补货记录》，按设备、货道、商品和时间核对。',
-    outcome: '本次补货数为正数表示上架，负数表示取回；商品价格是销售价。',
-    columns: ['设备ID', '货道号', '商品名称', '本次补货数', '补货时间'],
-    tags: ['补货记录', '设备与货道', '上架 / 退库'],
-    relatedPath: '/outbound', relatedLabel: '查看出库上架',
-  },
-  {
     key: 'products', name: '商品导入', path: '/import/products',
     type: '商品列表',
     icon: '🏷️',
-    title: '通道③ · 商品导入',
+    title: '通道② · 商品导入',
     desc: '上传商品表或直接填写，有编码直接使用，留空自动编号。',
     purpose: '可下载模板、上传商品列表，也可直接手工添加商品。',
     outcome: '核对匹配结果、单位和箱规，确认后保存商品档案与编号。',
@@ -674,9 +662,6 @@ function showNewProducts(products: import('@/api/imports').AutoCreatedProduct[])
         <el-tag v-if="lastResult.pendingBind" type="warning" size="small">
           待绑定 {{ lastResult.pendingBind }}
         </el-tag>
-        <span v-if="lastResult.fileType === '系统补货记录'">
-          生成转移单 {{ lastResult.docsCreated }} 张 · 冲抵预挂单 {{ lastResult.matchedPrePending }} · 快照 {{ lastResult.snapshots }}
-        </span>
         <el-button v-if="lastResult.priceChangeCount" size="small" type="warning" plain @click="openPriceDialog(lastResult.batchId)">
           💲 改价待确认 {{ lastResult.priceChangeCount }} 条
         </el-button>
@@ -828,9 +813,6 @@ function showNewProducts(products: import('@/api/imports').AutoCreatedProduct[])
           </template>
           (下方仅预览前 20 行)· 类型:{{ preview.fileType }}
         </div>
-        <el-alert v-if="preview.fileType === '系统补货记录'" type="info" :closable="false" class="mb-8px">
-          每个货道是一条记录，同一商品补多个货道会合计转移数量；“商品价格”是销售价，不会当作采购成本。上传预览不入账，确认导入后才生成出库上架或退库单。
-        </el-alert>
         <el-alert
           v-for="w in preview.warnings"
           :key="w"
@@ -1188,7 +1170,7 @@ function showNewProducts(products: import('@/api/imports').AutoCreatedProduct[])
 .page-heading .ledger-title { margin-bottom: 0; }
 .page-links { display: flex; gap: 8px; flex-wrap: wrap; }
 .page-links .el-button { margin-left: 0; }
-.import-channels { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; margin-bottom: 24px; }
+.import-channels { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; margin-bottom: 24px; }
 .channel-entry { display: flex; flex-direction: column; background: white; border: 1px solid #dce6df; border-radius: 10px; padding: 24px; color: inherit; text-decoration: none; transition: border-color .15s, box-shadow .15s; }
 .channel-entry:hover, .channel-entry:focus-visible { border-color: #2c7456; box-shadow: 0 4px 18px #214e3414; outline: 2px solid transparent; }
 .channel-top { display: flex; justify-content: space-between; align-items: center; }

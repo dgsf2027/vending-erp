@@ -370,10 +370,9 @@ async function submitManual() {
     <el-card shadow="never" class="mb-12px print-hide">
       <div class="flex items-center gap-12px mb-8px">
         <b>📄 转移单(仓库 → 机器)</b>
-        <span class="mini">唯一生产者 = 导入中心通道②《系统补货记录》;负数补货 = 退库取回</span>
+        <span class="mini">正数表示出库上架，负数表示退库取回</span>
         <span style="margin-left: auto; display: flex; gap: 8px">
-          <el-button size="small" type="primary" plain @click="$router.push('/import/replenishment')">📂 导入系统补货记录</el-button>
-          <el-button size="small" @click="openManual">✍️ 手工录入(兜底)</el-button>
+          <el-button size="small" type="primary" plain @click="openManual">✍️ 手工录入</el-button>
         </span>
       </div>
       <el-table :data="transfers" size="small" max-height="420">
@@ -418,7 +417,7 @@ async function submitManual() {
         </el-table-column>
         <el-table-column prop="remark" label="备注" min-width="150" show-overflow-tooltip />
         <template #empty>
-          <el-empty description="暂无转移单:去导入中心导后台《系统补货记录》自动生成" :image-size="60" />
+          <el-empty description="暂无转移单，可点击右上角「手工录入」登记出库上架或退库" :image-size="60" />
         </template>
       </el-table>
       <p class="mini mt-8px">
