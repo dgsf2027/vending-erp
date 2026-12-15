@@ -19,7 +19,8 @@ import ProductLinkDialog from './ProductLinkDialog.vue'
 import AliasPendingDrawer from './AliasPendingDrawer.vue'
 
 /** 商品档案:按五列表展示价格与参考单件利润,在分页前进行服务端排序。 */
-const props = defineProps<{ compact?: boolean }>()
+const props = defineProps<{ compact?: boolean; customImport?: boolean }>()
+const emit = defineEmits<{ (e: 'open-import'): void }>()
 const router = useRouter()
 
 const rows = ref<Product[]>([])
@@ -231,7 +232,7 @@ onMounted(() => {
   loadPendingCount()
 })
 
-defineExpose({ reload: load })
+defineExpose({ reload: () => { load(); loadPendingCount() } })
 </script>
 
 <template>
@@ -261,7 +262,7 @@ defineExpose({ reload: load })
         @keyup.enter="query.current = 1; load()"
         @clear="query.current = 1; load()"
       />
-      <el-button @click="importVisible = true">⬆ 导入商品列表</el-button>
+      <el-button @click="props.customImport ? emit('open-import') : (importVisible = true)">⬆ 导入商品列表</el-button>
       <el-button type="danger" plain :disabled="!selected.length || loading || deletingId !== null || bulkBusy" @click="openBulkDelete">
         批量删除{{ selected.length ? `（${selected.length}）` : '' }}
       </el-button>

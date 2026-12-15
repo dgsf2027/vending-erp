@@ -121,7 +121,7 @@ const events = computed(() => {
       <span v-if="data.category" class="chip c-gray">{{ data.category }}</span>
       <span class="chip" :class="statusChip(data.productStatus)">{{ data.productStatus }}</span>
       <span style="margin-left: auto; display: flex; gap: 8px">
-        <el-button size="small" @click="router.push('/products')">编辑档案 →</el-button>
+        <el-button size="small" @click="router.push('/import/products')">编辑档案 →</el-button>
         <el-button size="small" type="primary" plain @click="router.push('/inventory')">库存总览 →</el-button>
       </span>
     </div>

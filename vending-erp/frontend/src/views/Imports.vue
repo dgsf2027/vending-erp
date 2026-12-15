@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from 'vue'
-import { onBeforeRouteLeave, useRouter } from 'vue-router'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { UploadRequestOptions } from 'element-plus'
 import {
@@ -23,6 +23,7 @@ import AliasPendingDrawer from '@/components/basedata/AliasPendingDrawer.vue'
 import ClearSalesDataDialog from '@/components/imports/ClearSalesDataDialog.vue'
 import ImportFileDrawer from '@/components/imports/ImportFileDrawer.vue'
 import SalesImportReview from '@/components/imports/SalesImportReview.vue'
+import ProductPanel from '@/components/basedata/ProductPanel.vue'
 import SmartProductImportDialog from '@/components/basedata/SmartProductImportDialog.vue'
 import LlmTransparencyBadge from '@/components/ai/LlmTransparencyBadge.vue'
 import { isMobile } from '@/utils/viewport'
@@ -49,7 +50,17 @@ interface Channel {
 }
 
 const props = defineProps<{ channel?: string }>()
+const route = useRoute()
 const router = useRouter()
+const productTab = ref<'analysis' | 'import'>(route.query.tab === 'import' ? 'import' : 'analysis')
+const productPanel = ref<InstanceType<typeof ProductPanel>>()
+watch(() => route.query.tab, (tab) => {
+  if (tab === 'import' || tab === 'analysis') productTab.value = tab
+})
+function onProductImportSaved() {
+  loadBatches()
+  productPanel.value?.reload()
+}
 const channels: Channel[] = [
   {
     key: 'sales', name: '销售导入', path: '/import/sales',
@@ -64,15 +75,15 @@ const channels: Channel[] = [
     relatedPath: '/reports', relatedLabel: '查看销售报表',
   },
   {
-    key: 'products', name: '商品导入', path: '/import/products',
+    key: 'products', name: '商品导入 · 单品分析', path: '/import/products',
     type: '商品列表',
-    icon: '🏷️',
-    title: '通道② · 商品导入',
-    desc: '上传商品表或直接填写，有编码直接使用，留空自动编号。',
+    icon: '🧃',
+    title: '通道② · 商品导入 · 单品分析',
+    desc: '查看商品售价、拿货价与单件利润分析，管理商品档案与关联归并，同时支持表格批量导入和手工录入。',
     purpose: '可下载模板、上传商品列表，也可直接手工添加商品。',
     outcome: '核对匹配结果、单位和箱规，确认后保存商品档案与编号。',
-    columns: [], tags: ['商品档案', '自动编号', '手工录入'],
-    relatedPath: '/products', relatedLabel: '查看已有商品编码',
+    columns: [], tags: ['单品利润分析', '商品档案', '商品导入', '关联归并'],
+    relatedPath: '/reports', relatedLabel: '查看销售报表',
   },
 ]
 const activeChannel = computed(() => channels.find(ch => ch.key === props.channel))
@@ -556,7 +567,7 @@ function showNewProducts(products: import('@/api/imports').AutoCreatedProduct[])
         <el-table-column prop="productName" label="商品名称" min-width="260" />
         <el-table-column label="资料" width="150"><template #default>箱规 / 成本待补充</template></el-table-column>
       </el-table>
-      <template #footer><el-button @click="newProductsVisible = false">关闭</el-button><el-button type="primary" @click="router.push('/products')">查看商品档案</el-button></template>
+      <template #footer><el-button @click="newProductsVisible = false">关闭</el-button><el-button type="primary" @click="newProductsVisible = false; router.push('/import/products')">查看商品档案</el-button></template>
     </el-dialog>
     <div class="ledger-crumb">园区小卖 ERP / 日常台账 /
       <router-link v-if="activeChannel" to="/import">导入中心</router-link><span v-else>导入中心</span>
@@ -603,7 +614,17 @@ function showNewProducts(products: import('@/api/imports').AutoCreatedProduct[])
       </ol>
 
       <div v-if="activeChannel.key === 'products'" id="product-import-workspace">
-        <SmartProductImportDialog ref="productWorkspace" embedded @saved="loadBatches" />
+        <el-tabs v-model="productTab" class="product-center-tabs">
+          <el-tab-pane label="🧃 商品档案 · 单品分析" name="analysis">
+            <p class="ledger-note">
+              按商品售价、拿货价和单件利润查看商品（点击商品名称进入单品分析详情）；相同商品可点<b>关联已有商品</b>自动保留原编码，或点<b>导入商品列表</b>切到批量导入。
+            </p>
+            <ProductPanel ref="productPanel" custom-import @open-import="productTab = 'import'" />
+          </el-tab-pane>
+          <el-tab-pane label="🏷️ 批量商品导入" name="import">
+            <SmartProductImportDialog ref="productWorkspace" embedded @saved="onProductImportSaved" />
+          </el-tab-pane>
+        </el-tabs>
       </div>
       <el-card v-else shadow="never" class="channel-workbench mb-12px">
         <el-alert v-if="activeChannel.key === 'sales'" type="success" :closable="false" class="mb-12px"
@@ -680,7 +701,7 @@ function showNewProducts(products: import('@/api/imports').AutoCreatedProduct[])
     </el-card>
 
     <!-- 批次历史 + 待绑定入口 -->
-    <div v-if="activeChannel || showHistory" ref="historyAnchor" class="channel-history">
+    <div v-if="(activeChannel && (activeChannel.key !== 'products' || productTab === 'import')) || showHistory" ref="historyAnchor" class="channel-history">
     <el-card shadow="never">
       <div class="flex items-center justify-between mb-8px">
         <b>{{ activeChannel ? activeChannel.name + '记录' : '全部导入记录' }}</b>
@@ -1196,6 +1217,7 @@ function showNewProducts(products: import('@/api/imports').AutoCreatedProduct[])
 .preview-caption span { color: #708176; }
 .channel-empty { padding: 18px 10px; font-size: 13px; }
 .channel-history { scroll-margin-top: 16px; }
+.product-center-tabs :deep(.el-tabs__item) { font-size: 15px; font-weight: 600; }
 @media (max-width: 900px) {
   .import-channels, .channel-flow { grid-template-columns: 1fr; }
   .channel-entry p { min-height: 0; }

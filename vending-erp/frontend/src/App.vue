@@ -46,7 +46,6 @@ const groups: { label?: string; items: { path?: string; ico: string; title: stri
     label: '报表',
     items: [
       { path: '/reports', ico: '📈', title: '报表' },
-      { path: '/products', ico: '🧃', title: '商品 · 单品分析' },
     ],
   },
   {
@@ -84,7 +83,7 @@ const groups: { label?: string; items: { path?: string; ico: string; title: stri
 
 const isActive = (path?: string) =>
   !!path && (route.path === path || route.path.startsWith(path + '/')
-    || (path === '/products' && route.name === 'product-detail')
+    || (path === '/import' && route.name === 'product-detail')
     || (path === '/settings' && route.name === 'machine-detail')
     || (path === '/tasks' && route.name === 'staff-detail'))
 
