@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import {
   reportApi,
   type DashboardResp,
@@ -23,16 +23,62 @@ import { finreportApi, type AssetSnapshotResp } from '@/api/finreport'
 import { aiApi } from '@/api/ai'
 import LlmTransparencyBadge from '@/components/ai/LlmTransparencyBadge.vue'
 import MockBadge from '@/components/ai/MockBadge.vue'
+import ReportCenterPanel, { type ReportSubTab } from '@/components/report/ReportCenterPanel.vue'
 import { useAppStore } from '@/stores/app'
 
 /**
- * 经营驾驶舱(三维度升级版):
- * 支持「月度总览(默认) / 年度总览 / 经营总览」三大视角切换，
- * 全面呈现销售、毛利、经营净利润、采购投入、订单客单、走势图、机器/热销TOP10/品类/支付渠道，
- * 同时保留今日工作台、红灯待办、实时家底、AI 洞察与异常雷达。
+ * 经营驾驶舱(总览 + 报表 + 实时运营一体化):
+ * 顶部三大清晰分区:
+ * 1. 经营总览:月度(默认) / 年度 / 经营总览三维度核心指标、走势、机器、热销TOP10、品类与利润构成
+ * 2. 经营报表:按商品毛利、按机器毛利、进销存汇总、利润表与自然语言问数(与驾驶舱月份联动)
+ * 3. 实时家底与待办:红灯预警、今日工作台、实时家底4卡、PDCA、AI 洞察与异常雷达
  */
+const route = useRoute()
 const router = useRouter()
 const appStore = useAppStore()
+
+type CockpitTab = 'overview' | 'reports' | 'live'
+function parseCockpitTab(val: unknown): CockpitTab {
+  return val === 'reports' || val === 'live' ? val : 'overview'
+}
+const cockpitTab = ref<CockpitTab>(parseCockpitTab(route.query.tab))
+const reportsMounted = ref(cockpitTab.value === 'reports')
+const reportSubTab = ref<ReportSubTab>('sku')
+const reportSyncMonth = ref<string | undefined>(undefined)
+
+watch(
+  () => route.query.tab,
+  (val) => {
+    const next = parseCockpitTab(val)
+    cockpitTab.value = next
+    if (next === 'reports') reportsMounted.value = true
+  },
+)
+
+function switchCockpitTab(next: CockpitTab) {
+  cockpitTab.value = next
+  if (next === 'reports') {
+    reportsMounted.value = true
+    syncReportPeriod()
+  }
+  const nextQuery = next === 'overview' ? {} : { tab: next }
+  if (route.query.tab !== nextQuery.tab) {
+    router.replace({ path: '/dashboard', query: nextQuery })
+  }
+}
+
+function syncReportPeriod() {
+  if (scope.value === 'month' && dash.value?.period) {
+    reportSyncMonth.value = dash.value.period
+  } else if (scope.value === 'overall') {
+    reportSyncMonth.value = '累计'
+  }
+}
+
+function openReports(subTab: ReportSubTab = 'sku') {
+  reportSubTab.value = subTab
+  switchCockpitTab('reports')
+}
 
 // ---------- 三维度经营总览状态(默认月度总览) ----------
 const scope = ref<DashboardScope>('month')
@@ -396,20 +442,60 @@ onMounted(async () => {
 
 <template>
   <div class="ledger-page" v-loading="loading">
-    <div class="ledger-crumb">园区小卖 ERP / 首页</div>
-    <div class="ledger-title">
-      <h2>经营驾驶舱</h2>
-      <span class="sub">{{ todayStr }} 星期{{ weekday }}</span>
-    </div>
-    <p class="ledger-note">
-      一眼看清:<b>卖得怎么样 → 钱赚了多少 → 成本费用去哪了 → 现在该干什么</b>
-      <span v-if="latestBatch" class="mini" style="margin-left: 6px">
-        最近导入:{{ latestBatch.fileType }} · {{ (latestBatch.createTime ?? '').replace('T', ' ').slice(5, 16) }} ✓
-      </span>
-    </p>
+    <div class="ledger-crumb">园区小卖 ERP / 经营驾驶舱</div>
+    <div class="cockpit-header">
+      <div class="ledger-title" style="margin-bottom: 0">
+        <h2>经营驾驶舱</h2>
+        <span class="sub">{{ todayStr }} 星期{{ weekday }}</span>
+        <span v-if="latestBatch" class="mini" style="margin-left: 8px">
+          最近导入：{{ latestBatch.fileType }} · {{ (latestBatch.createTime ?? '').replace('T', ' ').slice(5, 16) }} ✓
+        </span>
+      </div>
 
-    <!-- 三维度切换栏(默认月度总览) -->
-    <div class="ledger-card scope-bar">
+      <!-- 顶部主视图切换(总览 / 报表 / 实时家底) -->
+      <div class="cockpit-nav" role="tablist">
+        <button
+          type="button"
+          class="cockpit-tab"
+          :class="{ active: cockpitTab === 'overview' }"
+          @click="switchCockpitTab('overview')"
+        >
+          📊 经营总览
+        </button>
+        <button
+          type="button"
+          class="cockpit-tab"
+          :class="{ active: cockpitTab === 'reports' }"
+          @click="switchCockpitTab('reports')"
+        >
+          📈 经营报表
+        </button>
+        <button
+          type="button"
+          class="cockpit-tab"
+          :class="{ active: cockpitTab === 'live' }"
+          @click="switchCockpitTab('live')"
+        >
+          🏠 实时家底与待办
+          <span v-if="redCount" class="cockpit-badge">{{ redCount }}</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- 非实时标签页下若有红灯预警,折叠成一行快捷条,既醒目又不挤占主排版 -->
+    <div
+      v-if="cockpitTab !== 'live' && redCount"
+      class="alert a-amber compact-alert"
+      @click="switchCockpitTab('live')"
+    >
+      🚨 <b>当前有 {{ redCount }} 项经营待办 / 预警</b>（库存预警、待绑别名、资金与对账提醒等）
+      <span class="go">查看并处理 →</span>
+    </div>
+
+    <!-- ==================== Tab 1: 经营总览 ==================== -->
+    <div v-show="cockpitTab === 'overview'">
+      <!-- 三维度切换栏(默认月度总览) -->
+      <div class="ledger-card scope-bar">
       <div class="scope-tabs" role="tablist">
         <button
           v-for="tab in scopeTabs"
@@ -467,76 +553,12 @@ onMounted(async () => {
       </div>
     </div>
 
-    <!-- 红灯待办(仅在有待办时前置提醒;清零则在实时运营区展示绿灯) -->
-    <div v-if="redCount" class="alerts">
-      <div v-if="stock?.negativeCount" class="alert a-red" @click="router.push('/inventory')">
-        🚨 <b>{{ stock.negativeCount }} 个 SKU 负库存</b> —— 可能漏录采购单,先补录再谈毛利
-        <span class="go">去库存页处理 →</span>
-      </div>
-      <div v-if="stock?.lowStockCount" class="alert a-amber" @click="router.push('/inventory')">
-        ⚠️ <b>{{ stock.lowStockCount }} 个商品库存不足</b>(结存 ≤ {{ stock.lowStockThreshold }} 件)—— 请及时补货
-        <span class="go">去库存页查看 →</span>
-      </div>
-      <div v-if="pendingAlias" class="alert a-amber" @click="router.push('/import')">
-        ⚠️ <b>{{ pendingAlias }} 个新商品待绑别名</b> —— 不绑毛利算不准
-        <span class="go">去绑定 →</span>
-      </div>
-      <div v-if="priceChangeCount" class="alert a-amber" @click="router.push('/import')">
-        💲 <b>最近批次 {{ priceChangeCount }} 条改价待确认</b>(成交价 ≠ 档案参考价)
-        <span class="go">去确认 →</span>
-      </div>
-      <div v-if="prekitOverdue" class="alert a-amber" @click="router.push('/outbound')">
-        🧺 <b>{{ prekitOverdue }} 张配货单超窗未核销</b> —— 过了 ±48h 窗口还没等到后台补货记录
-        <span class="go">去核销 →</span>
-      </div>
-      <div v-if="clearanceCount" class="alert a-amber" @click="router.push('/replenish')">
-        🏷 <b>{{ clearanceCount }} 个清仓商品滞留超 30 天</b> —— 仓库还压着货,请三选一处理
-        <span class="go">去处理 →</span>
-      </div>
-      <div
-        v-if="moneyLights?.overduePayableCount"
-        class="alert a-red"
-        data-block="light-overdue-payable"
-        @click="router.push('/suppliers')"
-      >
-        ⏰ <b>{{ moneyLights.overduePayableCount }} 家供应商货款逾期</b>(最长 {{ moneyLights.maxOverdueDays }} 天)—— 该结的钱没结,先去付款
-        <span class="go">去供应商页处理 →</span>
-      </div>
-      <div
-        v-if="moneyLights?.diffTotal"
-        class="alert a-red"
-        data-block="light-diff-pending"
-        @click="gotoDiffPending()"
-      >
-        ⚖️ <b>{{ moneyLights.diffTotal }} 张单据差异挂起</b>(结算单 {{ moneyLights.diffBillCount }} · 付款 {{ moneyLights.diffPaymentCount }} · 平台结算 {{ moneyLights.diffSettlementCount }})
-        <span class="go">去处理 →</span>
-      </div>
-      <div
-        v-if="moneyLights?.claimOverdueCount"
-        class="alert a-red"
-        data-block="light-claim-overdue"
-        @click="router.push('/money')"
-      >
-        🧾 <b>{{ moneyLights.claimOverdueCount }} 笔索赔超 {{ moneyLights.claimThresholdDays }} 天未到账</b>(最久 {{ moneyLights.claimOldestDays }} 天)
-        <span class="go">去钱账页跟进 →</span>
-      </div>
-      <div
-        v-if="moneyLights?.settleOverdue"
-        class="alert a-red"
-        data-block="light-settle-overdue"
-        @click="router.push('/money')"
-      >
-        🏦 <b>在途货款超期未结算</b>:最早一笔已挂 {{ moneyLights.settleOldestDays }} 天,在途 ¥{{ Number(moneyLights.settlePendingBalance ?? 0).toLocaleString('zh-CN', { minimumFractionDigits: 2 }) }}
-        <span class="go">去钱账页核对 →</span>
-      </div>
-    </div>
-
     <!-- =============== 维度经营数据核心区(随 月度/年度/经营总览 动态切换) =============== -->
     <div v-loading="scopeLoading" class="scope-section">
       <!-- 6 大经营核心指标 -->
       <div class="stat-grid">
         <!-- 1. 销售额 -->
-        <div class="ledger-card stat stat-clickable" @click="router.push('/reports')">
+        <div class="ledger-card stat stat-clickable" @click="openReports('sku')">
           <div class="lb">
             <span>💰 销售额 <span class="chip c-gray">{{ dash?.periodLabel ?? '—' }}</span></span>
             <span
@@ -556,12 +578,12 @@ onMounted(async () => {
             <span class="mini" v-else> · 无退款</span>
           </div>
           <div class="human">
-            人话:正常实收减退款(测试单不计);{{ dash?.compareLabel && dash?.prevSalesAmt != null ? `${dash.compareLabel.replace('较', '')}同期 ${money(dash.prevSalesAmt)}` : '点卡进报表页看逐品明细' }}。
+            人话:正常实收减退款(测试单不计);{{ dash?.compareLabel && dash?.prevSalesAmt != null ? `${dash.compareLabel.replace('较', '')}同期 ${money(dash.prevSalesAmt)}` : '点卡切到「经营报表」看逐品明细' }}。
           </div>
         </div>
 
         <!-- 2. 销售毛利 & 毛利率 -->
-        <div class="ledger-card stat stat-clickable" @click="router.push('/reports')">
+        <div class="ledger-card stat stat-clickable" @click="openReports('sku')">
           <div class="lb">
             <span>📈 销售毛利 <span class="chip c-green" v-if="dash?.marginPct != null">毛利率 {{ pctFmt(dash.marginPct) }}</span></span>
             <span
@@ -587,7 +609,7 @@ onMounted(async () => {
         </div>
 
         <!-- 3. 经营净利润 -->
-        <div class="ledger-card stat stat-clickable" @click="router.push('/monthly-report')">
+        <div class="ledger-card stat stat-clickable" @click="openReports('profit')">
           <div class="lb">
             <span>🏆 经营净利润</span>
             <span class="chip c-gray">净利率 {{ pctFmt(dash?.operatingMarginPct) }}</span>
@@ -882,7 +904,9 @@ onMounted(async () => {
           </div>
           <el-empty v-else description="该区间尚无商品销售数据" :image-size="60" />
           <p class="mini" style="margin-top: 10px">
-            📈 <a class="plink" @click="router.push('/reports')">查看全部商品毛利表 →</a>
+            📈 <a class="plink" @click="openReports('sku')">查看全部商品毛利表 →</a>
+            <span style="margin: 0 8px; color: var(--line2)">|</span>
+            <a class="plink" @click="openReports('inventory')">进销存汇总 →</a>
             <span style="margin: 0 8px; color: var(--line2)">|</span>
             <a class="plink" @click="router.push('/bi')">BI 经营分析 →</a>
           </p>
@@ -978,14 +1002,84 @@ onMounted(async () => {
         </div>
       </div>
     </div>
+    </div><!-- /Tab 1: 经营总览 -->
 
-    <!-- =============== 实时家底与运营状态(当前实时截面) =============== -->
-    <div class="section-divider">
-      <span>当前实时家底与运营工作台</span>
-      <span class="mini">以下指标为截至此刻的实时库存、资金与待办，不随上方时间维度切换</span>
+    <!-- ==================== Tab 2: 经营报表(原报表板块整合) ==================== -->
+    <div v-show="cockpitTab === 'reports'">
+      <ReportCenterPanel
+        v-if="reportsMounted"
+        :initial-month="reportSyncMonth"
+        :initial-tab="reportSubTab"
+      />
     </div>
 
-    <!-- 今日工作台 -->
+    <!-- ==================== Tab 3: 实时家底与待办 ==================== -->
+    <div v-show="cockpitTab === 'live'">
+      <!-- 红灯待办明细 -->
+      <div v-if="redCount" class="alerts">
+        <div v-if="stock?.negativeCount" class="alert a-red" @click="router.push('/inventory')">
+          🚨 <b>{{ stock.negativeCount }} 个 SKU 负库存</b> —— 可能漏录采购单,先补录再谈毛利
+          <span class="go">去库存页处理 →</span>
+        </div>
+        <div v-if="stock?.lowStockCount" class="alert a-amber" @click="router.push('/inventory')">
+          ⚠️ <b>{{ stock.lowStockCount }} 个商品库存不足</b>(结存 ≤ {{ stock.lowStockThreshold }} 件)—— 请及时补货
+          <span class="go">去库存页查看 →</span>
+        </div>
+        <div v-if="pendingAlias" class="alert a-amber" @click="router.push('/import')">
+          ⚠️ <b>{{ pendingAlias }} 个新商品待绑别名</b> —— 不绑毛利算不准
+          <span class="go">去绑定 →</span>
+        </div>
+        <div v-if="priceChangeCount" class="alert a-amber" @click="router.push('/import')">
+          💲 <b>最近批次 {{ priceChangeCount }} 条改价待确认</b>(成交价 ≠ 档案参考价)
+          <span class="go">去确认 →</span>
+        </div>
+        <div v-if="prekitOverdue" class="alert a-amber" @click="router.push('/outbound')">
+          🧺 <b>{{ prekitOverdue }} 张配货单超窗未核销</b> —— 过了 ±48h 窗口还没等到后台补货记录
+          <span class="go">去核销 →</span>
+        </div>
+        <div v-if="clearanceCount" class="alert a-amber" @click="router.push('/replenish')">
+          🏷 <b>{{ clearanceCount }} 个清仓商品滞留超 30 天</b> —— 仓库还压着货,请三选一处理
+          <span class="go">去处理 →</span>
+        </div>
+        <div
+          v-if="moneyLights?.overduePayableCount"
+          class="alert a-red"
+          data-block="light-overdue-payable"
+          @click="router.push('/suppliers')"
+        >
+          ⏰ <b>{{ moneyLights.overduePayableCount }} 家供应商货款逾期</b>(最长 {{ moneyLights.maxOverdueDays }} 天)—— 该结的钱没结,先去付款
+          <span class="go">去供应商页处理 →</span>
+        </div>
+        <div
+          v-if="moneyLights?.diffTotal"
+          class="alert a-red"
+          data-block="light-diff-pending"
+          @click="gotoDiffPending()"
+        >
+          ⚖️ <b>{{ moneyLights.diffTotal }} 张单据差异挂起</b>(结算单 {{ moneyLights.diffBillCount }} · 付款 {{ moneyLights.diffPaymentCount }} · 平台结算 {{ moneyLights.diffSettlementCount }})
+          <span class="go">去处理 →</span>
+        </div>
+        <div
+          v-if="moneyLights?.claimOverdueCount"
+          class="alert a-red"
+          data-block="light-claim-overdue"
+          @click="router.push('/money')"
+        >
+          🧾 <b>{{ moneyLights.claimOverdueCount }} 笔索赔超 {{ moneyLights.claimThresholdDays }} 天未到账</b>(最久 {{ moneyLights.claimOldestDays }} 天)
+          <span class="go">去钱账页跟进 →</span>
+        </div>
+        <div
+          v-if="moneyLights?.settleOverdue"
+          class="alert a-red"
+          data-block="light-settle-overdue"
+          @click="router.push('/money')"
+        >
+          🏦 <b>在途货款超期未结算</b>:最早一笔已挂 {{ moneyLights.settleOldestDays }} 天,在途 ¥{{ Number(moneyLights.settlePendingBalance ?? 0).toLocaleString('zh-CN', { minimumFractionDigits: 2 }) }}
+          <span class="go">去钱账页核对 →</span>
+        </div>
+      </div>
+
+      <!-- 今日工作台 -->
     <div class="ledger-card work-strip" style="cursor: pointer" @click="router.push('/tasks')">
       <h3 style="color: #fff; margin: 0">📋 今日工作台</h3>
       <template v-if="todayTasks">
@@ -1114,14 +1208,70 @@ onMounted(async () => {
 
     <!-- 异常雷达 -->
     <AnomalyRadar :limit="5" style="margin-top: 16px" />
+    </div><!-- /Tab 3: 实时家底与待办 -->
 
     <p class="ledger-foot-note">
-      — 驾驶舱支持月度 / 年度 / 全期三维度只读汇总，每个数字都能点进出处 —
+      — 驾驶舱整合经营总览、毛利/进销存/利润报表与实时家底，每个数字都能点进出处 —
     </p>
   </div>
 </template>
 
 <style scoped>
+.cockpit-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+.cockpit-nav {
+  display: inline-flex;
+  background: #ede6d6;
+  border-radius: 11px;
+  padding: 4px;
+  gap: 4px;
+}
+.cockpit-tab {
+  border: none;
+  background: transparent;
+  padding: 8px 16px;
+  border-radius: 8px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink2);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: all 0.16s ease;
+}
+.cockpit-tab:hover {
+  color: var(--ink);
+}
+.cockpit-tab.active {
+  background: var(--green-deep, #1c3d2f);
+  color: #fff;
+  box-shadow: 0 2px 8px rgba(28, 61, 47, 0.24);
+}
+.cockpit-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--red, #c0392b);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  font-family: var(--num);
+}
+.compact-alert {
+  margin-bottom: 14px;
+  padding: 9px 14px;
+}
 .scope-bar {
   display: flex;
   align-items: center;
@@ -1640,6 +1790,16 @@ onMounted(async () => {
   }
 }
 @media (max-width: 560px) {
+  .cockpit-nav {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .cockpit-tab {
+    flex: 1;
+    justify-content: center;
+    padding: 7px 8px;
+    font-size: 12.5px;
+  }
   .stat-grid,
   .live-grid,
   .mgrid {

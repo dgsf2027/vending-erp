@@ -72,7 +72,7 @@ const channels: Channel[] = [
     outcome: '已有商品沿用原码；首次出现的商品自动建档并分配 YQ 编码，身份冲突才需人工核对。',
     columns: ['点位名称', '柜子编码', '订单时间', '订单编号', '商品名称', '支付时间', '支付金额', '优惠券抵扣金额', '销售数量', '支付渠道（微信/支付宝）'],
     tags: ['新品自动编号', '重复自动跳过', '销售记录'],
-    relatedPath: '/reports', relatedLabel: '查看销售报表',
+    relatedPath: '/dashboard?tab=reports', relatedLabel: '查看经营报表',
   },
   {
     key: 'products', name: '商品导入 · 单品分析', path: '/import/products',
@@ -83,7 +83,7 @@ const channels: Channel[] = [
     purpose: '可下载模板、上传商品列表，也可直接手工添加商品。',
     outcome: '核对匹配结果、单位和箱规，确认后保存商品档案与编号。',
     columns: [], tags: ['单品利润分析', '商品档案', '商品导入', '关联归并'],
-    relatedPath: '/reports', relatedLabel: '查看销售报表',
+    relatedPath: '/dashboard?tab=reports', relatedLabel: '查看经营报表',
   },
 ]
 const activeChannel = computed(() => channels.find(ch => ch.key === props.channel))

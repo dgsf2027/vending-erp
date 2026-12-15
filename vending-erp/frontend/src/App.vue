@@ -43,12 +43,6 @@ const groups: { label?: string; items: { path?: string; ico: string; title: stri
     ],
   },
   {
-    label: '报表',
-    items: [
-      { path: '/reports', ico: '📈', title: '报表' },
-    ],
-  },
-  {
     label: '补货与任务',
     items: [
       { path: '/replenish', ico: '🤖', title: 'AI 补货提示' },
