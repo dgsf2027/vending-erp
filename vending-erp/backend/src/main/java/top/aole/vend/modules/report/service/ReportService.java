@@ -472,6 +472,7 @@ public class ReportService {
         resp.setProductName(p.getProductName());
         resp.setCategory(p.getCategory());
         resp.setProductStatus(p.getProductStatus());
+        resp.setSharedStock(Boolean.TRUE.equals(p.getSharedStock()));
         resp.setUnit(p.getUnit());
         resp.setBoxSpec(p.getBoxSpec());
         resp.setShelfLifeDays(p.getShelfLifeDays());
@@ -600,7 +601,100 @@ public class ReportService {
             resp.setPurchaseTotalAmt(resp.getPurchaseTotalAmt().add(nvl(h.getAmount())));
         }
         resp.setPurchaseTotalAmt(scale2(resp.getPurchaseTotalAmt()));
+
+        // ---- 合并口味与对应销售明细(共用库存子品 + 别名映射 + 销售记录原名聚合) ----
+        resp.setMergedFlavors(buildMergedFlavors(p, win30));
         return resp;
+    }
+
+    private List<ReportDtos.MergedFlavorRow> buildMergedFlavors(Product p, java.time.LocalDateTime win30) {
+        Long productId = p.getId();
+        Map<String, ReportDtos.MergedFlavorRow> map = new LinkedHashMap<>();
+
+        List<ReportDtos.ProductSaleRawRow> rawSales = reportQueryMapper.productSaleRawRows(productId);
+        if (rawSales != null) {
+            for (ReportDtos.ProductSaleRawRow s : rawSales) {
+                String name = s.getAliasNameRaw() == null ? "" : s.getAliasNameRaw().trim();
+                if (name.isEmpty()) {
+                    name = p.getProductName() == null ? "(未记录名称)" : p.getProductName().trim();
+                }
+                ReportDtos.MergedFlavorRow row = map.computeIfAbsent(name, k -> {
+                    ReportDtos.MergedFlavorRow r = new ReportDtos.MergedFlavorRow();
+                    r.setFlavorName(k);
+                    r.setSource("销售原名");
+                    return r;
+                });
+                BigDecimal q = nvl(s.getQty());
+                BigDecimal a = nvl(s.getAmountReceived());
+                row.setTotalSalesQty(row.getTotalSalesQty().add(q));
+                row.setTotalSalesAmt(row.getTotalSalesAmt().add(a));
+                if (win30 != null && s.getBizTime() != null && !s.getBizTime().isBefore(win30)) {
+                    row.setSalesQty30(row.getSalesQty30().add(q));
+                    row.setSalesAmt30(row.getSalesAmt30().add(a));
+                }
+            }
+        }
+
+        List<ReportDtos.SharedMemberRow> members = reportQueryMapper.sharedStockMembers(productId);
+        if (members != null) {
+            for (ReportDtos.SharedMemberRow m : members) {
+                String name = m.getProductName() == null ? "" : m.getProductName().trim();
+                if (name.isEmpty()) continue;
+                ReportDtos.MergedFlavorRow row = map.computeIfAbsent(name, k -> {
+                    ReportDtos.MergedFlavorRow r = new ReportDtos.MergedFlavorRow();
+                    r.setFlavorName(k);
+                    return r;
+                });
+                if (StrUtil.isBlank(row.getSkuCode()) && StrUtil.isNotBlank(m.getSkuCode())) {
+                    row.setSkuCode(m.getSkuCode());
+                }
+                row.setSource("合并口味");
+            }
+        }
+
+        String ownerDisplayName = p.getProductName() == null ? "" : p.getProductName().trim();
+        List<ReportDtos.ProductAliasRow> aliasRows = reportQueryMapper.productAliases(productId);
+        if (aliasRows != null) {
+            for (ReportDtos.ProductAliasRow a : aliasRows) {
+                String name = a.getAliasName() == null ? "" : a.getAliasName().trim();
+                if (name.isEmpty() || name.equals(ownerDisplayName)) continue;
+                ReportDtos.MergedFlavorRow row = map.computeIfAbsent(name, k -> {
+                    ReportDtos.MergedFlavorRow r = new ReportDtos.MergedFlavorRow();
+                    r.setFlavorName(k);
+                    return r;
+                });
+                if (StrUtil.isBlank(row.getSkuCode()) && looksLikeProductCode(a.getAliasCode())) {
+                    row.setSkuCode(a.getAliasCode().trim());
+                }
+                if (StrUtil.isBlank(row.getSource()) || "销售原名".equals(row.getSource())) {
+                    row.setSource("采购共用库存".equals(a.getBindSource()) ? "合并口味" : "合并别名");
+                }
+            }
+        }
+
+        BigDecimal totalQtyAll = BigDecimal.ZERO;
+        for (ReportDtos.MergedFlavorRow r : map.values()) {
+            totalQtyAll = totalQtyAll.add(nvl(r.getTotalSalesQty()));
+        }
+        List<ReportDtos.MergedFlavorRow> list = new ArrayList<>(map.values());
+        for (ReportDtos.MergedFlavorRow r : list) {
+            r.setSalesAmt30(scale2(r.getSalesAmt30()));
+            r.setTotalSalesAmt(scale2(r.getTotalSalesAmt()));
+            if (totalQtyAll.signum() > 0) {
+                r.setSharePct(nvl(r.getTotalSalesQty()).multiply(BigDecimal.valueOf(100))
+                        .divide(totalQtyAll, 1, RoundingMode.HALF_UP));
+            }
+        }
+        list.sort(Comparator.comparing(ReportDtos.MergedFlavorRow::getTotalSalesQty, Comparator.reverseOrder())
+                .thenComparing(ReportDtos.MergedFlavorRow::getFlavorName));
+        return list;
+    }
+
+    private static boolean looksLikeProductCode(String code) {
+        if (code == null) return false;
+        String c = code.trim();
+        if (c.isEmpty() || c.contains("/") || c.length() > 24) return false;
+        return c.matches("^[A-Za-z]{1,4}[0-9]{2,12}$");
     }
 
     // ============================== 机器详情(M1-9,只读聚合) ==============================

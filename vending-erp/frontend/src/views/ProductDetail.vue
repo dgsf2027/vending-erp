@@ -75,6 +75,18 @@ const maxWeekQty = computed(() =>
 const maxDistQty = computed(() =>
   Math.max(1, ...(data.value?.machineDist ?? []).map((m) => Number(m.salesQty30))),
 )
+const mergedFlavors = computed(() => data.value?.mergedFlavors ?? [])
+const uniqueAliasNames = computed(() => {
+  const seen = new Set<string>()
+  const list: string[] = []
+  for (const a of aliases.value) {
+    const name = (a.aliasName ?? '').trim()
+    if (!name || seen.has(name)) continue
+    seen.add(name)
+    list.push(name)
+  }
+  return list
+})
 
 // ---------- 通用单据详情抽屉(P2-3,七律#3:流水/采购史里的单号可点) ----------
 const docDrawerVisible = ref(false)
@@ -168,6 +180,55 @@ const events = computed(() => {
       </div>
     </div>
 
+    <!-- 合并口味与对应销售数据(共用库存 / 别名归并核对销售用) -->
+    <div v-if="data && (data.sharedStock || mergedFlavors.length)" class="ledger-card flavor-card">
+      <div class="flavor-head">
+        <h3 style="margin: 0">
+          🧃 合并口味与对应销售数据
+          <span v-if="data.sharedStock" class="chip c-green" style="margin-left: 8px">共用库存</span>
+          <span class="chip c-blue" style="margin-left: 6px">共 {{ mergedFlavors.length }} 个口味 / 销售原名</span>
+        </h3>
+        <span class="mini">以下合并进来的口味共用本商品库存与成本，各自销售数据已自动归集，方便与销售表逐项核对</span>
+      </div>
+      <el-table :data="mergedFlavors" size="small" style="margin-top: 10px">
+        <el-table-column label="合并口味 / 销售原名" min-width="240">
+          <template #default="{ row }">
+            <b>{{ row.flavorName }}</b>
+          </template>
+        </el-table-column>
+        <el-table-column label="原编码 / 来源" width="170">
+          <template #default="{ row }">
+            <span v-if="row.skuCode" class="num mini" style="margin-right: 6px">{{ row.skuCode }}</span>
+            <span class="chip" :class="row.source === '合并口味' ? 'c-green' : row.source === '合并别名' ? 'c-blue' : 'c-gray'">
+              {{ row.source || '销售原名' }}
+            </span>
+          </template>
+        </el-table-column>
+        <el-table-column label="近30天销量" align="right" width="100">
+          <template #default="{ row }"><span class="num">{{ n(row.salesQty30) }}</span></template>
+        </el-table-column>
+        <el-table-column label="近30天销售额" align="right" width="115">
+          <template #default="{ row }"><span class="num">{{ money(row.salesAmt30) }}</span></template>
+        </el-table-column>
+        <el-table-column label="累计销量" align="right" width="100">
+          <template #default="{ row }"><b class="num">{{ n(row.totalSalesQty) }}</b></template>
+        </el-table-column>
+        <el-table-column label="累计销售额" align="right" width="115">
+          <template #default="{ row }"><b class="num" style="color: var(--green)">{{ money(row.totalSalesAmt) }}</b></template>
+        </el-table-column>
+        <el-table-column label="销量占比" width="150">
+          <template #default="{ row }">
+            <div v-if="row.sharePct != null" class="flavor-share">
+              <div class="flavor-track"><i :style="{ width: Math.min(100, Math.max(0, Number(row.sharePct))) + '%' }" /></div>
+              <span class="num mini">{{ Number(row.sharePct).toFixed(1) }}%</span>
+            </div>
+            <span v-else class="mini">—</span>
+          </template>
+        </el-table-column>
+        <template #empty><el-empty description="暂未关联其他口味或销售原名" :image-size="48" /></template>
+      </el-table>
+    </div>
+
     <div class="two-col" v-if="data">
       <!-- 左:基础信息 + 采购史 -->
       <div class="ledger-card">
@@ -177,13 +238,13 @@ const events = computed(() => {
           <span class="mini">整件规格</span><b>{{ data.boxSpec != null && Number(data.boxSpec) > 0 ? n(data.boxSpec) + ' ' + (data.unit || '件') + '/箱' : '待补充' }}</b>
           <span class="mini">保质期</span><b>{{ data.shelfLifeDays != null ? data.shelfLifeDays + ' 天' : '—' }}</b>
           <span class="mini">参考售价</span><b>{{ money(data.refPrice) }}</b>
-          <span class="mini">别名映射</span>
-          <span>
-            <template v-if="aliases.length">
-              <span v-for="a in aliases.slice(0, 3)" :key="a.id" class="chip c-green" style="margin-right: 4px">
-                {{ a.aliasName }}
+          <span class="mini">合并口味 / 别名</span>
+          <span class="alias-chips">
+            <template v-if="uniqueAliasNames.length">
+              <span v-for="name in uniqueAliasNames" :key="name" class="chip c-green">
+                {{ name }}
               </span>
-              <span class="mini">✓ {{ aliases.length }} 个已绑</span>
+              <span class="mini">✓ 共 {{ uniqueAliasNames.length }} 个</span>
             </template>
             <span v-else class="chip c-amber">⚠️ 尚未绑定后台别名</span>
           </span>
@@ -421,5 +482,39 @@ h6.blk {
   display: flex;
   gap: 8px;
   align-items: baseline;
+}
+.flavor-card {
+  margin-bottom: 16px;
+}
+.flavor-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.flavor-share {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.flavor-track {
+  flex: 1;
+  height: 8px;
+  background: #ece6d8;
+  border-radius: 999px;
+  overflow: hidden;
+}
+.flavor-track i {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, #3c8563, #2f6e52);
+  border-radius: 999px;
+}
+.alias-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
 }
 </style>

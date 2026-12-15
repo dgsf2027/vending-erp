@@ -136,4 +136,24 @@ public interface ReportQueryMapper {
             "ORDER BY d.biz_date DESC, d.id DESC LIMIT #{limit}")
     List<ReportDtos.TransferHistRow> machineTransferHist(@Param("machineId") Long machineId,
                                                          @Param("limit") int limit);
+
+    /** 归入该商品共用库存的原口味子商品 */
+    @Select("SELECT id, sku_code AS skuCode, product_name AS productName " +
+            "FROM yc_vend_product " +
+            "WHERE stock_owner_id=#{productId} AND is_deleted=0 " +
+            "ORDER BY id")
+    List<ReportDtos.SharedMemberRow> sharedStockMembers(@Param("productId") Long productId);
+
+    /** 该商品绑定的全部有效别名 */
+    @Select("SELECT alias_code AS aliasCode, alias_name AS aliasName, bind_source AS bindSource " +
+            "FROM yc_vend_sku_alias " +
+            "WHERE product_id=#{productId} AND is_deleted=0 " +
+            "ORDER BY id")
+    List<ReportDtos.ProductAliasRow> productAliases(@Param("productId") Long productId);
+
+    /** 该商品全部有效销售行的原始商品名与数量金额(供按合并口味聚合) */
+    @Select("SELECT alias_name_raw AS aliasNameRaw, qty, amount_received AS amountReceived, biz_time AS bizTime " +
+            "FROM yc_vend_sale_record " +
+            "WHERE product_id=#{productId} AND is_deleted=0 AND order_type <> '测试'")
+    List<ReportDtos.ProductSaleRawRow> productSaleRawRows(@Param("productId") Long productId);
 }

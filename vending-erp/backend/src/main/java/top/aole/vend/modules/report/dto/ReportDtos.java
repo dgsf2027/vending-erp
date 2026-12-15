@@ -226,6 +226,52 @@ public final class ReportDtos {
         private BigDecimal amount;
     }
 
+    /** 单品下合并的口味/别名及其销售明细(共用库存与关联归并核对销售用) */
+    @Data
+    public static class MergedFlavorRow {
+        /** 口味 / 销售原名 */
+        private String flavorName;
+        /** 原商品编码(如 YQ000014 / YQ000028,可空) */
+        private String skuCode;
+        /** 来源: 合并口味 / 合并别名 / 销售原名 */
+        private String source;
+        /** 近 30 天销量 */
+        private BigDecimal salesQty30 = BigDecimal.ZERO;
+        /** 近 30 天销售额 */
+        private BigDecimal salesAmt30 = BigDecimal.ZERO;
+        /** 累计销量 */
+        private BigDecimal totalSalesQty = BigDecimal.ZERO;
+        /** 累计销售额 */
+        private BigDecimal totalSalesAmt = BigDecimal.ZERO;
+        /** 占本商品累计销量比例(%) */
+        private BigDecimal sharePct;
+    }
+
+    /** 内部查询投影:归入当前共用库存的原口味子商品 */
+    @Data
+    public static class SharedMemberRow {
+        private Long id;
+        private String skuCode;
+        private String productName;
+    }
+
+    /** 内部查询投影:商品别名行 */
+    @Data
+    public static class ProductAliasRow {
+        private String aliasCode;
+        private String aliasName;
+        private String bindSource;
+    }
+
+    /** 内部查询投影:单品销售原名流水 */
+    @Data
+    public static class ProductSaleRawRow {
+        private String aliasNameRaw;
+        private BigDecimal qty;
+        private BigDecimal amountReceived;
+        private LocalDateTime bizTime;
+    }
+
     @Data
     public static class ProductOverviewResp {
         // 档案
@@ -234,6 +280,7 @@ public final class ReportDtos {
         private String productName;
         private String category;
         private String productStatus;
+        private Boolean sharedStock;
         private String unit;
         private BigDecimal boxSpec;
         private Integer shelfLifeDays;
@@ -253,6 +300,8 @@ public final class ReportDtos {
         private BigDecimal dailyAvg30 = BigDecimal.ZERO;
         /** 够卖天数 = 合计现存 ÷ 日均(日均 0 → null 显「—」) */
         private BigDecimal daysOfStock;
+        // 合并口味与对应销售
+        private List<MergedFlavorRow> mergedFlavors = new ArrayList<>();
         // 走势 + 分布 + 采购史
         private List<TrendPoint> weeklyTrend = new ArrayList<>();
         private List<MachineDistRow> machineDist = new ArrayList<>();

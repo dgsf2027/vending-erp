@@ -136,12 +136,24 @@ export interface PurchaseHistRow {
   amount: number | null
 }
 
+export interface MergedFlavorRow {
+  flavorName: string
+  skuCode: string | null
+  source: string | null
+  salesQty30: number
+  salesAmt30: number
+  totalSalesQty: number
+  totalSalesAmt: number
+  sharePct: number | null
+}
+
 export interface ProductOverviewResp {
   productId: number
   skuCode: string
   productName: string
   category: string | null
   productStatus: string | null
+  sharedStock?: boolean
   unit: string | null
   boxSpec: number | null
   shelfLifeDays: number | null
@@ -158,6 +170,7 @@ export interface ProductOverviewResp {
   marginPct30: number | null
   dailyAvg30: number
   daysOfStock: number | null
+  mergedFlavors?: MergedFlavorRow[]
   weeklyTrend: TrendPoint[]
   machineDist: MachineDistRow[]
   purchaseHist: PurchaseHistRow[]
