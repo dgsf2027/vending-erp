@@ -160,8 +160,10 @@ export interface ImportFilePreview {
   sheets: { index: number; name: string }[]
   sheetIndex: number
   columns: string[]
+  headerCells?: string[]
   rows: { rowNo: number; cells: string[] }[]
   total: number
+  sheetTotal?: number
   current: number
   size: number
   warnings?: string[]
@@ -341,9 +343,10 @@ export const importsApi = {
   batches(current = 1, size = 20, fileType?: string): Promise<PageResult<ImportBatch>> {
     return request.get('/v1/imports/batches', { params: { current, size, fileType } })
   },
-  filePreview(batchId: number, sheetIndex = 0, current = 1, size = 50): Promise<ImportFilePreview> {
+  filePreview(batchId: number, sheetIndex = 0, current = 1, size = 50, keyword?: string): Promise<ImportFilePreview> {
+    const trimmed = keyword?.trim() || undefined
     return request.get(`/v1/imports/batches/${batchId}/file-preview`, {
-      params: { sheetIndex, current, size },
+      params: { sheetIndex, current, size, keyword: trimmed },
       timeout: 60000,
     })
   },

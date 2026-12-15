@@ -16,6 +16,17 @@ const newCount = computed(() => sales.value.products.filter(p => p.status === '�
 const pendingCount = computed(() => sales.value.products.filter(p => !['已匹配', '新增商品'].includes(p.status)).length)
 const headers = computed(() => props.preview.sourceHeaders?.length ? props.preview.sourceHeaders : props.preview.headers)
 const rows = computed(() => props.preview.sourcePreviewRows ?? props.preview.previewRows)
+const productKeyword = ref('')
+const filteredProducts = computed(() => {
+  const q = productKeyword.value.trim().toLowerCase()
+  if (!q) return sales.value.products
+  return sales.value.products.filter(p =>
+    (p.sourceName || '').toLowerCase().includes(q)
+    || (p.productName || '').toLowerCase().includes(q)
+    || (p.skuCode || '').toLowerCase().includes(q)
+    || (p.barcode || '').toLowerCase().includes(q),
+  )
+})
 </script>
 
 <template>
@@ -91,8 +102,17 @@ const rows = computed(() => props.preview.sourcePreviewRows ?? props.preview.pre
         </el-table>
       </el-tab-pane>
       <el-tab-pane :label="`商品匹配（${sales.productCount}）`" name="products">
-        <p class="sales-rule">已匹配的商品沿用原编码；{{ newCount }}种新品确认后分配YQ编码。{{ pendingCount ? `${pendingCount}种身份有冲突，导入后进入待绑定队列。` : '' }}预览不会创建商品。</p>
-        <el-table :data="sales.products" border size="small" max-height="360">
+        <div class="product-filter-bar">
+          <p class="sales-rule" style="margin: 0">已匹配的商品沿用原编码；{{ newCount }}种新品确认后分配YQ编码。{{ pendingCount ? `${pendingCount}种身份有冲突，导入后进入待绑定队列。` : '' }}预览不会创建商品。</p>
+          <el-input
+            v-model="productKeyword"
+            placeholder="搜索产品名称 / 商品编码…"
+            clearable
+            size="small"
+            style="width: 240px; flex-shrink: 0"
+          />
+        </div>
+        <el-table :data="filteredProducts" border size="small" max-height="360">
           <el-table-column prop="sourceName" label="表格商品名称" min-width="230" show-overflow-tooltip />
           <el-table-column label="商品编码 / 处理方式" min-width="170">
             <template #default="{ row }"><b v-if="row.skuCode">{{ row.skuCode }}</b><el-tag v-else :type="row.status === '新增商品' ? 'success' : 'warning'" size="small">{{ row.status === '新增商品' ? '确认后自动分配YQ编码' : '待核对绑定' }}</el-tag></template>
@@ -117,6 +137,7 @@ const rows = computed(() => props.preview.sourcePreviewRows ?? props.preview.pre
 .sales-totals small { font-size:12px; font-weight:normal; }
 .sales-totals em { display:block; margin-top:6px; font-style:normal; font-size:11px; color:#6d7d74; }
 .sales-rule { color:#66766c; line-height:1.7; font-size:12px; margin:10px 0; }
+.product-filter-bar { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; margin:10px 0; }
 .sales-empty { padding:18px 0; color:#75857c; }
 .missing-machines { overflow-wrap:anywhere; line-height:1.8; }
 @media(max-width:680px) { .sales-totals { grid-template-columns:repeat(2,minmax(0,1fr)); } .sales-totals b { font-size:19px; } }

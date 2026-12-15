@@ -99,15 +99,16 @@ public class ImportController {
         return R.ok(importService.pageBatches(current, size, fileType));
     }
 
-    @ApiOperation("查看批次归档原表(按工作表、原始行号分页)")
+    @ApiOperation("查看批次归档原表(按工作表、原始行号分页,支持关键字搜索)")
     @GetMapping("/batches/{id}/file-preview")
     public R<ImportDtos.FilePreviewResp> filePreview(@PathVariable Long id,
                                                     @RequestParam(defaultValue = "0") int sheetIndex,
                                                     @RequestParam(defaultValue = "1") long current,
                                                     @RequestParam(defaultValue = "50") int size,
+                                                    @RequestParam(required = false) String keyword,
                                                     HttpServletResponse response) {
         response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
-        return R.ok(importArchiveService.preview(id, sheetIndex, current, size));
+        return R.ok(importArchiveService.preview(id, sheetIndex, current, size, keyword));
     }
 
     @ApiOperation("下载批次归档原文件")

@@ -194,6 +194,38 @@ class ImportArchiveServiceTest {
         assertEquals(3, archives.file(7L).getSize());
     }
 
+    @Test
+    void filtersRowsAcrossWholeSheetByKeywordCaseInsensitively() throws Exception {
+        try (Workbook workbook = new XSSFWorkbook()) {
+            Sheet sheet = workbook.createSheet("销售数据");
+            Row header = sheet.createRow(0);
+            header.createCell(0).setCellValue("订单编号");
+            header.createCell(1).setCellValue("商品名称");
+            Row r1 = sheet.createRow(1);
+            r1.createCell(0).setCellValue("ORD-1");
+            r1.createCell(1).setCellValue("东鹏特饮维生素能量饮料500ml");
+            Row r2 = sheet.createRow(2);
+            r2.createCell(0).setCellValue("ORD-2");
+            r2.createCell(1).setCellValue("可口可乐摩登罐 330ml");
+            Row r3 = sheet.createRow(3);
+            r3.createCell(0).setCellValue("ORD-3");
+            r3.createCell(1).setCellValue("东鹏特饮 500ML");
+            save(workbook);
+        }
+
+        ImportDtos.FilePreviewResp matched = archives.preview(7L, 0, 1, 1, "500ml");
+        assertEquals(2, matched.getTotal());
+        assertEquals(4, matched.getSheetTotal());
+        assertEquals(Arrays.asList("订单编号", "商品名称"), matched.getHeaderCells());
+        assertEquals(1, matched.getRows().size());
+        assertEquals(2, matched.getRows().get(0).getRowNo());
+
+        ImportDtos.FilePreviewResp secondPage = archives.preview(7L, 0, 2, 1, "500ml");
+        assertEquals(2, secondPage.getTotal());
+        assertEquals(1, secondPage.getRows().size());
+        assertEquals(4, secondPage.getRows().get(0).getRowNo());
+    }
+
     private void assertUnavailable() {
         BizException exception = assertThrows(BizException.class, () -> archives.file(7L));
         assertTrue(exception.getMessage().contains("原始文件未保留或已丢失"));

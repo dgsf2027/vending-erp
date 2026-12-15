@@ -38,6 +38,10 @@ public class ImportArchiveService {
     private String storageDir;
 
     public ImportDtos.FilePreviewResp preview(Long batchId, int sheetIndex, long current, int size) {
+        return preview(batchId, sheetIndex, current, size, null);
+    }
+
+    public ImportDtos.FilePreviewResp preview(Long batchId, int sheetIndex, long current, int size, String keyword) {
         if (sheetIndex < 0 || current < 1 || size < 1 || size > MAX_PAGE_SIZE) {
             throw new BizException(400, "预览参数无效，每页可查看 1 至 100 行");
         }
@@ -57,8 +61,8 @@ public class ImportArchiveService {
             }
 
             Sheet sheet = workbook.getSheetAt(sheetIndex);
-            int total = sheet.getPhysicalNumberOfRows() == 0 ? 0 : sheet.getLastRowNum() + 1;
-            result.setTotal(total);
+            int rawTotal = sheet.getPhysicalNumberOfRows() == 0 ? 0 : sheet.getLastRowNum() + 1;
+            result.setSheetTotal(rawTotal);
             int columnTotal = 0;
             for (Row row : sheet) {
                 columnTotal = Math.max(columnTotal, row.getLastCellNum());
@@ -74,17 +78,53 @@ public class ImportArchiveService {
             }
             DataFormatter formatter = new DataFormatter(Locale.CHINA);
             formatter.setUseCachedValuesForFormulaCells(true);
-            // 先比较页号再做乘法,避免极大 current 溢出并泄漏服务异常。
-            if (total > 0 && current <= ((long) total + size - 1) / size) {
-                int start = (int) ((current - 1) * size);
-                int end = Math.min(start + size, total);
-                for (int rowIndex = start; rowIndex < end; rowIndex++) {
-                    Row row = sheet.getRow(rowIndex);
-                    List<String> cells = new ArrayList<>(columnCount);
-                    for (int column = 0; column < columnCount; column++) {
-                        cells.add(formatter.formatCellValue(row == null ? null : row.getCell(column)));
+            if (rawTotal > 0 && columnCount > 0) {
+                int headerLimit = Math.min(rawTotal, 10);
+                for (int r = 0; r < headerLimit; r++) {
+                    Row candidate = sheet.getRow(r);
+                    if (candidate == null) continue;
+                    List<String> headerRow = readRowCells(candidate, columnCount, formatter);
+                    boolean hasText = false;
+                    for (String cell : headerRow) {
+                        if (cell != null && !cell.trim().isEmpty()) {
+                            hasText = true;
+                            break;
+                        }
                     }
-                    result.getRows().add(new ImportDtos.FileRow(rowIndex + 1, cells));
+                    if (hasText) {
+                        result.setHeaderCells(headerRow);
+                        break;
+                    }
+                }
+            }
+            String needle = keyword == null ? "" : keyword.trim().toLowerCase(Locale.ROOT);
+            if (needle.isEmpty()) {
+                result.setTotal(rawTotal);
+                // 先比较页号再做乘法,避免极大 current 溢出并泄漏服务异常。
+                if (rawTotal > 0 && current <= ((long) rawTotal + size - 1) / size) {
+                    int start = (int) ((current - 1) * size);
+                    int end = Math.min(start + size, rawTotal);
+                    for (int rowIndex = start; rowIndex < end; rowIndex++) {
+                        result.getRows().add(new ImportDtos.FileRow(
+                                rowIndex + 1, readRowCells(sheet.getRow(rowIndex), columnCount, formatter)));
+                    }
+                }
+            } else {
+                List<ImportDtos.FileRow> matched = new ArrayList<>();
+                for (int rowIndex = 0; rowIndex < rawTotal; rowIndex++) {
+                    Row row = sheet.getRow(rowIndex);
+                    if (row == null) continue;
+                    List<String> cells = readRowCells(row, columnCount, formatter);
+                    if (rowMatches(cells, needle)) {
+                        matched.add(new ImportDtos.FileRow(rowIndex + 1, cells));
+                    }
+                }
+                int matchedTotal = matched.size();
+                result.setTotal(matchedTotal);
+                if (matchedTotal > 0 && current <= ((long) matchedTotal + size - 1) / size) {
+                    int start = (int) ((current - 1) * size);
+                    int end = Math.min(start + size, matchedTotal);
+                    result.getRows().addAll(matched.subList(start, end));
                 }
             }
             return result;
@@ -93,6 +133,23 @@ public class ImportArchiveService {
         } catch (IOException | RuntimeException e) {
             throw new BizException("原始表格暂时无法预览，文件可能已损坏或加密；可下载原文件查看");
         }
+    }
+
+    private static List<String> readRowCells(Row row, int columnCount, DataFormatter formatter) {
+        List<String> cells = new ArrayList<>(columnCount);
+        for (int column = 0; column < columnCount; column++) {
+            cells.add(formatter.formatCellValue(row == null ? null : row.getCell(column)));
+        }
+        return cells;
+    }
+
+    private static boolean rowMatches(List<String> cells, String lowerNeedle) {
+        for (String cell : cells) {
+            if (cell != null && cell.toLowerCase(Locale.ROOT).contains(lowerNeedle)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** 统一执行可见性与真实路径校验,下载和预览不能绕过历史删除规则。 */

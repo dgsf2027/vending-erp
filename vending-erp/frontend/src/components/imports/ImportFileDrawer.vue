@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { isAxiosError } from 'axios'
 import { importsApi, type ImportBatch, type ImportFilePreview } from '@/api/imports'
 import { isMobile } from '@/utils/viewport'
@@ -14,15 +14,45 @@ const error = ref('')
 const sheetIndex = ref(0)
 const page = ref(1)
 const pageSize = 50
+const keyword = ref('')
+const appliedKeyword = ref('')
 let requestId = 0
+
+const isSearching = computed(() => appliedKeyword.value.length > 0)
+
+function columnHeaderLabel(column: string, index: number): string {
+  const headerName = content.value?.headerCells?.[index]?.trim()
+  if (isSearching.value && headerName) return `${column} · ${headerName}`
+  return column
+}
+
+function splitHighlight(text: string): { text: string; hit: boolean }[] {
+  const raw = text ?? ''
+  const needle = appliedKeyword.value
+  if (!needle || !raw) return [{ text: raw, hit: false }]
+  const lower = raw.toLowerCase()
+  const lowerNeedle = needle.toLowerCase()
+  const parts: { text: string; hit: boolean }[] = []
+  let start = 0
+  let idx = lower.indexOf(lowerNeedle, start)
+  while (idx !== -1) {
+    if (idx > start) parts.push({ text: raw.slice(start, idx), hit: false })
+    parts.push({ text: raw.slice(idx, idx + needle.length), hit: true })
+    start = idx + needle.length
+    idx = lower.indexOf(lowerNeedle, start)
+  }
+  if (start < raw.length) parts.push({ text: raw.slice(start), hit: false })
+  return parts.length ? parts : [{ text: raw, hit: false }]
+}
 
 async function loadFile() {
   if (!props.batch || !props.modelValue) return
   const id = ++requestId
   loading.value = true
   error.value = ''
+  const query = appliedKeyword.value
   try {
-    const result = await importsApi.filePreview(props.batch.id, sheetIndex.value, page.value, pageSize)
+    const result = await importsApi.filePreview(props.batch.id, sheetIndex.value, page.value, pageSize, query)
     if (id !== requestId) return
     content.value = result
     sheetIndex.value = result.sheetIndex
@@ -46,10 +76,26 @@ watch(() => [props.modelValue, props.batch?.id] as const, ([visible]) => {
   loading.value = false
   sheetIndex.value = 0
   page.value = 1
+  keyword.value = ''
+  appliedKeyword.value = ''
   if (visible) void loadFile()
 })
 
 function changeSheet() {
+  page.value = 1
+  void loadFile()
+}
+
+function runSearch() {
+  appliedKeyword.value = keyword.value.trim()
+  page.value = 1
+  void loadFile()
+}
+
+function clearSearch() {
+  keyword.value = ''
+  if (!appliedKeyword.value) return
+  appliedKeyword.value = ''
   page.value = 1
   void loadFile()
 }
@@ -106,7 +152,25 @@ async function downloadFile() {
         >
           <el-option v-for="sheet in content.sheets" :key="sheet.index" :label="sheet.name" :value="sheet.index" />
         </el-select>
-        <span class="file-count">共 {{ content.total }} 行</span>
+        <div class="file-search">
+          <el-input
+            v-model="keyword"
+            placeholder="搜索产品名称 / 订单号 / 柜子编码…"
+            clearable
+            :disabled="loading"
+            class="file-search-input"
+            @keyup.enter="runSearch"
+            @clear="clearSearch"
+          />
+          <el-button type="primary" plain :disabled="loading" @click="runSearch">搜索</el-button>
+          <el-button v-if="isSearching" link :disabled="loading" @click="clearSearch">重置</el-button>
+        </div>
+        <span class="file-count">
+          <template v-if="isSearching">
+            匹配 <b>{{ content.total }}</b> 行 / 共 {{ content.sheetTotal ?? content.total }} 行
+          </template>
+          <template v-else>共 {{ content.total }} 行</template>
+        </span>
       </div>
 
       <div v-loading="loading" class="file-content" :aria-busy="loading" element-loading-text="正在读取表格…">
@@ -129,12 +193,24 @@ async function downloadFile() {
             border
             height="100%"
             size="small"
-            empty-text="此工作表没有内容"
+            :empty-text="isSearching ? `未找到包含「${appliedKeyword}」的记录` : '此工作表没有内容'"
             class="file-table"
           >
             <el-table-column prop="rowNo" label="行号" width="70" fixed />
-            <el-table-column v-for="(column, index) in content.columns" :key="column" :label="column" min-width="160">
-              <template #default="{ row }"><span class="file-cell">{{ row.cells[index] }}</span></template>
+            <el-table-column
+              v-for="(column, index) in content.columns"
+              :key="column"
+              :label="columnHeaderLabel(column, index)"
+              min-width="160"
+            >
+              <template #default="{ row }">
+                <span class="file-cell">
+                  <template v-for="(part, pIdx) in splitHighlight(row.cells[index])" :key="pIdx">
+                    <mark v-if="part.hit" class="cell-hit">{{ part.text }}</mark>
+                    <template v-else>{{ part.text }}</template>
+                  </template>
+                </span>
+              </template>
             </el-table-column>
           </el-table>
           <el-empty v-else description="此工作表没有内容" />
@@ -179,13 +255,16 @@ async function downloadFile() {
 .file-identity p, .file-note { margin: 0; font-size: 13px; line-height: 1.6; color: var(--ink2); }
 .file-heading > .el-button { flex-shrink: 0; }
 .file-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; font-size: 14px; }
-.file-sheet-select { width: 240px; max-width: 100%; }
+.file-sheet-select { width: 200px; max-width: 100%; }
+.file-search { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 240px; max-width: 440px; }
+.file-search-input { flex: 1; }
 .file-count, .file-page-note { font-size: 13px; color: var(--ink2); }
 .file-content { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .file-warning { flex-shrink: 0; margin-bottom: 8px; }
 .file-warning :deep(.el-alert__title) { color: var(--ink2); }
 .file-table { flex: 1; min-height: 0; --el-table-header-text-color: var(--ink2); }
 .file-cell { white-space: pre-wrap; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.cell-hit { background: #fff0b3; color: inherit; padding: 0 2px; border-radius: 2px; }
 .file-error { margin: auto; text-align: center; color: var(--ink2); }
 .file-pagination { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 
@@ -194,6 +273,7 @@ async function downloadFile() {
   .file-heading { flex-wrap: wrap; gap: 12px; }
   .file-controls { gap: 8px; }
   .file-sheet-select { flex: 1; min-width: 140px; }
+  .file-search { width: 100%; max-width: none; }
   .file-count { width: 100%; }
 }
 </style>

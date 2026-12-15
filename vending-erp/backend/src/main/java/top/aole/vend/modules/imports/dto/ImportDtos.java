@@ -29,6 +29,10 @@ public final class ImportDtos {
         private int columnTotal;
         private List<FileRow> rows = new ArrayList<>();
         private long total;
+        /** 工作表原始总行数(搜索过滤时 total 为命中行数, sheetTotal 为整表行数) */
+        private long sheetTotal;
+        /** 首条非空行单元格(供搜索过滤时保留列名展示) */
+        private List<String> headerCells = new ArrayList<>();
         private long current;
         private int size;
         private List<String> warnings = new ArrayList<>();
