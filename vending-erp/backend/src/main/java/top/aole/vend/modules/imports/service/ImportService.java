@@ -1110,11 +1110,117 @@ public class ImportService {
     // ============================== 批次查询 / 错误 ==============================
 
     public Page<ImportBatch> pageBatches(long current, long size, String fileType) {
-        return batchMapper.selectPage(new Page<>(current, size),
+        Page<ImportBatch> page = batchMapper.selectPage(new Page<>(current, size),
                 new LambdaQueryWrapper<ImportBatch>()
                         .eq(ImportBatch::getStatus, ImportBatch.HISTORY_VISIBLE)
                         .eq(StrUtil.isNotBlank(fileType), ImportBatch::getFileType, fileType)
                         .orderByDesc(ImportBatch::getId));
+        pruneMergedAutoCreatedProducts(page.getRecords());
+        return page;
+    }
+
+    /**
+     * 过滤掉已被「关联已有商品 / 共用库存」合并（stock_owner_id 非空）或已删除的自动建档商品，
+     * 让「新增商品」列只反映当前仍独立存在的新品，避免已合并商品持续残留提示。
+     */
+    private void pruneMergedAutoCreatedProducts(List<ImportBatch> records) {
+        if (records == null || records.isEmpty()) {
+            return;
+        }
+        Set<Long> productIds = new HashSet<>();
+        Set<String> skuCodes = new HashSet<>();
+        List<ImportBatch> candidates = new ArrayList<>();
+        for (ImportBatch batch : records) {
+            String json = batch.getColumnMapJson();
+            if (StrUtil.isBlank(json) || !json.contains("autoCreatedProducts")) {
+                continue;
+            }
+            try {
+                cn.hutool.json.JSONObject obj = JSONUtil.parseObj(json);
+                cn.hutool.json.JSONArray arr = obj.getJSONArray("autoCreatedProducts");
+                if (arr == null || arr.isEmpty()) {
+                    continue;
+                }
+                candidates.add(batch);
+                for (int i = 0; i < arr.size(); i++) {
+                    cn.hutool.json.JSONObject item = arr.getJSONObject(i);
+                    if (item == null) {
+                        continue;
+                    }
+                    Long pid = item.getLong("productId");
+                    String code = item.getStr("skuCode");
+                    if (pid != null) {
+                        productIds.add(pid);
+                    }
+                    if (StrUtil.isNotBlank(code)) {
+                        skuCodes.add(code.trim());
+                    }
+                }
+            } catch (Exception ignored) {
+                // 非预期 JSON 原样保留，不影响批次列表展示。
+            }
+        }
+        if (candidates.isEmpty() || (productIds.isEmpty() && skuCodes.isEmpty())) {
+            return;
+        }
+        LambdaQueryWrapper<Product> qw = new LambdaQueryWrapper<>();
+        if (!productIds.isEmpty() && !skuCodes.isEmpty()) {
+            qw.and(w -> w.in(Product::getId, productIds).or().in(Product::getSkuCode, skuCodes));
+        } else if (!productIds.isEmpty()) {
+            qw.in(Product::getId, productIds);
+        } else {
+            qw.in(Product::getSkuCode, skuCodes);
+        }
+        List<Product> liveProducts = productMapper.selectList(qw);
+        Map<Long, Product> activeById = new HashMap<>();
+        Map<String, Product> activeByCode = new HashMap<>();
+        if (liveProducts != null) {
+            for (Product p : liveProducts) {
+                if (p == null || p.getStockOwnerId() != null) {
+                    continue;
+                }
+                if (p.getId() != null) {
+                    activeById.put(p.getId(), p);
+                }
+                if (StrUtil.isNotBlank(p.getSkuCode())) {
+                    activeByCode.put(p.getSkuCode().trim(), p);
+                }
+            }
+        }
+        for (ImportBatch batch : candidates) {
+            try {
+                cn.hutool.json.JSONObject obj = JSONUtil.parseObj(batch.getColumnMapJson());
+                cn.hutool.json.JSONArray arr = obj.getJSONArray("autoCreatedProducts");
+                if (arr == null || arr.isEmpty()) {
+                    continue;
+                }
+                cn.hutool.json.JSONArray filtered = new cn.hutool.json.JSONArray();
+                for (int i = 0; i < arr.size(); i++) {
+                    cn.hutool.json.JSONObject item = arr.getJSONObject(i);
+                    if (item == null) {
+                        continue;
+                    }
+                    Long pid = item.getLong("productId");
+                    String code = item.getStr("skuCode");
+                    Product live = pid != null ? activeById.get(pid) : null;
+                    if (live == null && StrUtil.isNotBlank(code)) {
+                        live = activeByCode.get(code.trim());
+                    }
+                    if (live == null) {
+                        continue;
+                    }
+                    cn.hutool.json.JSONObject keep = new cn.hutool.json.JSONObject();
+                    keep.set("productId", live.getId());
+                    keep.set("skuCode", live.getSkuCode());
+                    keep.set("productName", live.getProductName());
+                    filtered.add(keep);
+                }
+                obj.set("autoCreatedProducts", filtered);
+                batch.setColumnMapJson(obj.toString());
+            } catch (Exception ignored) {
+                // 保持原样
+            }
+        }
     }
 
     /**
