@@ -158,6 +158,20 @@ public class ImportController {
         return R.ok(importService.reprocessPending(id, Operators.resolve(userName)));
     }
 
+    @ApiOperation("查看未绑定商品的销售明细分组(供报表点开核对)")
+    @GetMapping("/unbound-sales")
+    public R<List<ImportDtos.UnboundSaleGroup>> unboundSales(@RequestParam(required = false) String month) {
+        return R.ok(importService.listUnboundSales(month));
+    }
+
+    @ApiOperation("一键补绑未绑定销售商品并回补历史销售记录")
+    @PostMapping("/unbound-sales/bind")
+    public R<ImportDtos.BindUnboundSaleResp> bindUnboundSales(
+            @Valid @RequestBody ImportDtos.BindUnboundSaleReq req,
+            @RequestHeader(value = Operators.HEADER, required = false) String userName) {
+        return R.ok(importService.bindUnboundSales(req, Operators.resolve(userName)));
+    }
+
     @ApiOperation("改价待确认清单(行成交价≠档案参考价)")
     @GetMapping("/batches/{id}/price-changes")
     public R<List<ImportDtos.PriceChange>> priceChanges(@PathVariable Long id) {

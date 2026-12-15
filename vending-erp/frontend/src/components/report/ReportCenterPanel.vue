@@ -1,12 +1,15 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue'
+import { onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import { ElMessage } from 'element-plus'
 import {
   reportApi,
   type GrossMarginResp,
   type InventorySummaryResp,
 } from '@/api/report'
 import { finreportApi, type ProfitResp } from '@/api/finreport'
+import { importsApi, type UnboundSaleGroup } from '@/api/imports'
+import ProductSelect from '@/components/basedata/ProductSelect.vue'
 import NlQueryBox from '@/components/ai/NlQueryBox.vue'
 
 export type ReportSubTab = 'sku' | 'machine' | 'inventory' | 'profit'
@@ -84,6 +87,59 @@ function plRowClass(scope: { row: { subtotal: boolean } }) {
 const fmt = (v: number | null | undefined, dash = '—') =>
   v == null ? dash : Number(v).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 const fmtQty = (v: number | null | undefined) => (v == null ? '—' : Number(v).toLocaleString('zh-CN'))
+
+// ---------- 未绑定销售商品核对与一键补绑 ----------
+const unboundVisible = ref(false)
+const unboundLoading = ref(false)
+const unboundAllMonths = ref(false)
+const unboundGroups = ref<UnboundSaleGroup[]>([])
+const bindTargets = reactive<Record<string, number | null>>({})
+const bindingKey = ref<string | null>(null)
+
+function unboundKey(g: UnboundSaleGroup) {
+  return `${g.aliasNameRaw}||${g.aliasBarcodeRaw}`
+}
+
+async function loadUnboundGroups() {
+  unboundLoading.value = true
+  try {
+    const queryMonth = unboundAllMonths.value ? undefined : (month.value || undefined)
+    unboundGroups.value = await importsApi.unboundSales(queryMonth)
+  } finally {
+    unboundLoading.value = false
+  }
+}
+
+function openUnboundDialog() {
+  unboundAllMonths.value = !month.value || month.value === '累计'
+  unboundVisible.value = true
+  void loadUnboundGroups()
+}
+
+async function doBindUnbound(g: UnboundSaleGroup) {
+  const key = unboundKey(g)
+  const targetId = bindTargets[key]
+  if (!targetId) {
+    ElMessage.warning('请先在下拉框里选择要绑定的系统商品')
+    return
+  }
+  bindingKey.value = key
+  try {
+    const resp = await importsApi.bindUnboundSales({
+      aliasNameRaw: g.aliasNameRaw,
+      aliasCodeRaw: g.aliasCodeRaw,
+      aliasBarcodeRaw: g.aliasBarcodeRaw,
+      productId: targetId,
+    })
+    ElMessage.success(
+      `已将「${g.aliasNameRaw || '未命名商品'}」绑定到 ${resp.targetSkuCode} · ${resp.targetProductName}，并回补 ${resp.updatedRows} 条销售记录`,
+    )
+    delete bindTargets[key]
+    await Promise.all([loadUnboundGroups(), loadAll()])
+  } finally {
+    bindingKey.value = null
+  }
+}
 </script>
 
 <template>
@@ -140,8 +196,8 @@ const fmtQty = (v: number | null | undefined) => (v == null ? '—' : Number(v).
             <el-table-column label="商品" min-width="190">
               <template #default="{ row }">
                 <b v-if="row.key != null" class="name-link" @click="router.push(`/products/${row.key}`)">{{ row.name }} ↗</b>
-                <b v-else>{{ row.name }}</b>
-                <span class="code-muted">{{ row.code }}</span>
+                <b v-else class="unbound-link" @click="openUnboundDialog">{{ row.name }}（点击查明细 / 绑定）↗</b>
+                <span v-if="row.key != null" class="code-muted">{{ row.code }}</span>
               </template>
             </el-table-column>
             <el-table-column label="销量" align="right" width="80">
@@ -333,6 +389,81 @@ const fmtQty = (v: number | null | undefined) => (v == null ? '—' : Number(v).
 
     <!-- 自然语言问数(实验性) -->
     <NlQueryBox style="margin-top: 14px" />
+
+    <!-- 未绑定商品明细与一键补绑弹窗 -->
+    <el-dialog
+      v-model="unboundVisible"
+      title="🔍 未绑定销售商品明细 · 查看与一键绑定"
+      width="min(1020px, 96vw)"
+      :close-on-click-modal="false"
+    >
+      <div class="unbound-toolbar">
+        <span class="mini">
+          以下为销售记录中尚未关联系统商品的原始品名；选好对应商品点击「绑定并回补」，会自动写入别名并立即回补全部历史销售记录与毛利。
+        </span>
+        <div class="unbound-toolbar-right">
+          <el-checkbox v-model="unboundAllMonths" size="small" @change="loadUnboundGroups">
+            查看全部月份（不限当前 {{ month || '当月' }}）
+          </el-checkbox>
+          <el-button size="small" :loading="unboundLoading" @click="loadUnboundGroups">刷新</el-button>
+        </div>
+      </div>
+
+      <el-table :data="unboundGroups" v-loading="unboundLoading" size="small" border max-height="460">
+        <el-table-column label="销售表原始商品名" min-width="230">
+          <template #default="{ row }">
+            <b>{{ row.aliasNameRaw || '(原表商品名称为空)' }}</b>
+            <div v-if="row.aliasCodeRaw || row.aliasBarcodeRaw" class="mini num">
+              原编码：{{ row.aliasCodeRaw || '—' }} · 条码：{{ row.aliasBarcodeRaw || '—' }}
+            </div>
+            <div v-if="row.sampleOrders?.length" class="mini num" style="color: #8f8673">
+              订单示例：{{ row.sampleOrders.join(' / ') }}
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="销量 / 笔数" align="right" width="105">
+          <template #default="{ row }">
+            <b class="num">{{ fmtQty(row.totalQty) }}</b>
+            <div class="mini">{{ row.rowCount }} 笔</div>
+          </template>
+        </el-table-column>
+        <el-table-column label="销售额 / 均价" align="right" width="120">
+          <template #default="{ row }">
+            <b class="num">¥{{ fmt(row.totalAmount) }}</b>
+            <div v-if="row.avgPrice != null" class="mini num">约 ¥{{ fmt(row.avgPrice) }}/件</div>
+          </template>
+        </el-table-column>
+        <el-table-column label="销售时间区间" width="155">
+          <template #default="{ row }">
+            <div class="mini num">{{ (row.firstBizTime || '').slice(0, 10) || '—' }}</div>
+            <div class="mini num">至 {{ (row.lastBizTime || '').slice(0, 10) || '—' }}</div>
+          </template>
+        </el-table-column>
+        <el-table-column label="绑定到系统商品" min-width="290">
+          <template #default="{ row }">
+            <div class="unbound-bind-cell">
+              <ProductSelect v-model="bindTargets[unboundKey(row)]" />
+              <el-button
+                type="primary"
+                size="small"
+                :loading="bindingKey === unboundKey(row)"
+                :disabled="bindingKey !== null && bindingKey !== unboundKey(row)"
+                @click="doBindUnbound(row)"
+              >
+                绑定并回补
+              </el-button>
+            </div>
+          </template>
+        </el-table-column>
+        <template #empty>
+          <el-empty description="当前区间没有未绑定的销售记录 🎉" :image-size="56" />
+        </template>
+      </el-table>
+
+      <template #footer>
+        <el-button @click="unboundVisible = false">关闭</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -384,6 +515,33 @@ const fmtQty = (v: number | null | undefined) => (v == null ? '—' : Number(v).
   font-size: 11px;
   color: #8f8673;
   margin-left: 6px;
+}
+.unbound-link {
+  color: var(--amber);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.unbound-link:hover {
+  color: var(--red);
+}
+.unbound-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.unbound-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.unbound-bind-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 .report-summary-foot {
   font-size: 12.5px;

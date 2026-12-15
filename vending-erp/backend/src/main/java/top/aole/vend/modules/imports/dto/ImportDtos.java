@@ -333,4 +333,37 @@ public final class ImportDtos {
         private int importErrorsIgnored;
         private long offlineKept;
     }
+
+    /** 未绑定销售商品分组(按销售原始商品名/条码聚合,供报表点开核对并一键补绑) */
+    @Data
+    public static class UnboundSaleGroup {
+        private String aliasNameRaw;
+        private String aliasCodeRaw;
+        private String aliasBarcodeRaw;
+        private int rowCount;
+        private BigDecimal totalQty = BigDecimal.ZERO;
+        private BigDecimal totalAmount = BigDecimal.ZERO;
+        private BigDecimal avgPrice;
+        private String firstBizTime;
+        private String lastBizTime;
+        private List<String> sampleOrders = new ArrayList<>();
+    }
+
+    /** 一键补绑未绑定销售商品入参 */
+    @Data
+    public static class BindUnboundSaleReq {
+        private String aliasNameRaw;
+        private String aliasCodeRaw;
+        private String aliasBarcodeRaw;
+        @NotNull(message = "请选择要绑定的目标商品")
+        private Long productId;
+    }
+
+    /** 一键补绑未绑定销售商品结果 */
+    @Data
+    public static class BindUnboundSaleResp {
+        private int updatedRows;
+        private String targetSkuCode;
+        private String targetProductName;
+    }
 }

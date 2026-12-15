@@ -1433,6 +1433,141 @@ public class ImportService {
         return resp;
     }
 
+    /**
+     * 汇总尚未绑定到商品档案的销售记录(product_id IS NULL),按销售原始商品名+条码聚合，
+     * 供报表中点击「(未绑定商品)」查看具体品名与订单，并一键补绑回补。
+     */
+    public List<ImportDtos.UnboundSaleGroup> listUnboundSales(String month) {
+        LambdaQueryWrapper<SaleRecord> qw = new LambdaQueryWrapper<SaleRecord>()
+                .isNull(SaleRecord::getProductId)
+                .ne(SaleRecord::getOrderType, "测试")
+                .apply("is_deleted = 0")
+                .orderByDesc(SaleRecord::getBizTime);
+        if (StrUtil.isNotBlank(month) && !"累计".equals(month.trim())) {
+            qw.eq(SaleRecord::getBizPeriod, month.trim());
+        }
+        List<SaleRecord> rows = saleRecordMapper.selectList(qw);
+        Map<String, ImportDtos.UnboundSaleGroup> map = new LinkedHashMap<>();
+        for (SaleRecord r : rows) {
+            String name = r.getAliasNameRaw() == null ? "" : r.getAliasNameRaw().trim();
+            String code = r.getAliasCodeRaw() == null ? "" : r.getAliasCodeRaw().trim();
+            String barcode = r.getAliasBarcodeRaw() == null ? "" : r.getAliasBarcodeRaw().trim();
+            String key = name + "\u0001" + barcode;
+            ImportDtos.UnboundSaleGroup g = map.computeIfAbsent(key, k -> {
+                ImportDtos.UnboundSaleGroup item = new ImportDtos.UnboundSaleGroup();
+                item.setAliasNameRaw(name);
+                item.setAliasCodeRaw(code);
+                item.setAliasBarcodeRaw(barcode);
+                return item;
+            });
+            if (StrUtil.isBlank(g.getAliasCodeRaw()) && StrUtil.isNotBlank(code)) {
+                g.setAliasCodeRaw(code);
+            }
+            g.setRowCount(g.getRowCount() + 1);
+            if (r.getQty() != null) {
+                g.setTotalQty(g.getTotalQty().add(r.getQty()));
+            }
+            if (r.getAmountReceived() != null) {
+                g.setTotalAmount(g.getTotalAmount().add(r.getAmountReceived()));
+            }
+            if (r.getBizTime() != null) {
+                String t = DT.format(r.getBizTime());
+                if (g.getFirstBizTime() == null || t.compareTo(g.getFirstBizTime()) < 0) {
+                    g.setFirstBizTime(t);
+                }
+                if (g.getLastBizTime() == null || t.compareTo(g.getLastBizTime()) > 0) {
+                    g.setLastBizTime(t);
+                }
+            }
+            if (StrUtil.isNotBlank(r.getOrderNo()) && g.getSampleOrders().size() < 3
+                    && !g.getSampleOrders().contains(r.getOrderNo())) {
+                g.getSampleOrders().add(r.getOrderNo());
+            }
+        }
+        List<ImportDtos.UnboundSaleGroup> list = new ArrayList<>(map.values());
+        for (ImportDtos.UnboundSaleGroup g : list) {
+            g.setTotalAmount(g.getTotalAmount().setScale(2, RoundingMode.HALF_UP));
+            if (g.getTotalQty().signum() > 0) {
+                g.setAvgPrice(g.getTotalAmount().divide(g.getTotalQty(), 2, RoundingMode.HALF_UP));
+            }
+        }
+        list.sort((a, b) -> {
+            int cmp = b.getTotalAmount().compareTo(a.getTotalAmount());
+            if (cmp != 0) return cmp;
+            return b.getTotalQty().compareTo(a.getTotalQty());
+        });
+        return list;
+    }
+
+    /**
+     * 一键补绑未绑定销售商品：写入 sku_alias（后续导入自动识别）并立即回补全部同类历史销售记录的 product_id 与成本。
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public ImportDtos.BindUnboundSaleResp bindUnboundSales(ImportDtos.BindUnboundSaleReq req, String operator) {
+        Product target = productMapper.selectById(req.getProductId());
+        if (target == null) {
+            throw new BizException("目标商品不存在，请刷新后重选");
+        }
+        if (target.getStockOwnerId() != null) {
+            Product owner = productMapper.selectById(target.getStockOwnerId());
+            if (owner == null) {
+                throw new BizException("目标商品已归入共用库存，请选择主库存商品");
+            }
+            target = owner;
+        }
+        String rawName = req.getAliasNameRaw() == null ? "" : req.getAliasNameRaw().trim();
+        String rawCode = req.getAliasCodeRaw() == null ? "" : req.getAliasCodeRaw().trim();
+        String rawBarcode = req.getAliasBarcodeRaw() == null ? "" : req.getAliasBarcodeRaw().trim();
+        if (rawName.isEmpty() && rawCode.isEmpty() && rawBarcode.isEmpty()) {
+            throw new BizException("缺少原始商品名称或编码，无法绑定");
+        }
+        // 写入别名，确保后续导入自动识别
+        if (!rawName.isEmpty()) {
+            Dtos.BindAliasReq byName = new Dtos.BindAliasReq();
+            byName.setProductId(target.getId());
+            byName.setAliasCode(SalesProductService.aliasCode(rawName));
+            byName.setAliasBarcode("");
+            byName.setAliasName(rawName);
+            byName.setBindSource("报表未绑定补绑");
+            aliasService.bind(byName, operator);
+        }
+        if (!rawCode.isEmpty() || !rawBarcode.isEmpty()) {
+            Dtos.BindAliasReq byCode = new Dtos.BindAliasReq();
+            byCode.setProductId(target.getId());
+            byCode.setAliasCode(rawCode.isEmpty() ? SalesProductService.aliasCode(rawName) : rawCode);
+            byCode.setAliasBarcode(rawBarcode);
+            byCode.setAliasName(rawName.isEmpty() ? target.getProductName() : rawName);
+            byCode.setBindSource("报表未绑定补绑");
+            aliasService.bind(byCode, operator);
+        }
+
+        // 回补全部同类未绑定历史销售记录
+        List<SaleRecord> unbound = saleRecordMapper.selectList(new LambdaQueryWrapper<SaleRecord>()
+                .isNull(SaleRecord::getProductId)
+                .apply("is_deleted = 0"));
+        Map<Long, BigDecimal> costCache = new HashMap<>();
+        int updated = 0;
+        for (SaleRecord row : unbound) {
+            String rName = row.getAliasNameRaw() == null ? "" : row.getAliasNameRaw().trim();
+            String rBarcode = row.getAliasBarcodeRaw() == null ? "" : row.getAliasBarcodeRaw().trim();
+            if (!rName.equals(rawName) || !rBarcode.equals(rawBarcode)) {
+                continue;
+            }
+            row.setProductId(target.getId());
+            row.setCostAmount(costOf(costCache, target.getId(), row.getQty()));
+            row.setUpdateUser(IMPORT_USER);
+            saleRecordMapper.updateById(row);
+            updated++;
+        }
+        opLogService.record(operator, "报表未绑定补绑", "product", target.getId(), rawName,
+                "目标=" + target.getSkuCode() + " 回补=" + updated);
+        ImportDtos.BindUnboundSaleResp resp = new ImportDtos.BindUnboundSaleResp();
+        resp.setUpdatedRows(updated);
+        resp.setTargetSkuCode(target.getSkuCode());
+        resp.setTargetProductName(target.getProductName());
+        return resp;
+    }
+
     // ============================== 改价侦测 ==============================
 
     /** 改价待确认清单(P2-9):行成交价 ≠ product.ref_price;档案没参考价(NULL)不算改价 */

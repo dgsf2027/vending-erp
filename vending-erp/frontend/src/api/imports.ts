@@ -193,6 +193,25 @@ export interface ReprocessResp {
   stillPending: number
 }
 
+export interface UnboundSaleGroup {
+  aliasNameRaw: string
+  aliasCodeRaw: string
+  aliasBarcodeRaw: string
+  rowCount: number
+  totalQty: number
+  totalAmount: number
+  avgPrice: number | null
+  firstBizTime: string | null
+  lastBizTime: string | null
+  sampleOrders: string[]
+}
+
+export interface BindUnboundSaleResp {
+  updatedRows: number
+  targetSkuCode: string
+  targetProductName: string
+}
+
 export interface ClearSalesPreviewResp {
   saleCount: number
   totalAmount: number
@@ -374,6 +393,17 @@ export const importsApi = {
   },
   reprocess(batchId: number): Promise<ReprocessResp> {
     return request.post(`/v1/imports/batches/${batchId}/reprocess`, null, { headers: operatorHeader() })
+  },
+  unboundSales(month?: string): Promise<UnboundSaleGroup[]> {
+    return request.get('/v1/imports/unbound-sales', { params: { month: month || undefined } })
+  },
+  bindUnboundSales(data: {
+    aliasNameRaw: string
+    aliasCodeRaw?: string
+    aliasBarcodeRaw?: string
+    productId: number
+  }): Promise<BindUnboundSaleResp> {
+    return request.post('/v1/imports/unbound-sales/bind', data, { headers: operatorHeader() })
   },
   priceChanges(batchId: number): Promise<PriceChange[]> {
     return request.get(`/v1/imports/batches/${batchId}/price-changes`)
