@@ -32,9 +32,10 @@ async function applyPhotoImport(draft: PurchasePhotoDraft) {
   receiveForm.rows = draft.rows.map((line) => ({
     productId: line.productId, sourceName: line.sourceName || undefined,
     expectQty: null, qty: line.qty, unitPrice: line.unitPrice,
+    amount: line.totalPrice != null ? roundTo(Number(line.totalPrice), 2) : roundTo(Number(line.qty) * Number(line.unitPrice), 2),
     poItemId: null, hint: null,
     boxSpec: line.boxSpec, boxCount: line.boxCount,
-    boxPrice: line.boxPrice, importedTotal: line.totalPrice,
+    boxPrice: line.boxPrice,
   }))
   receiveSaving.value = true
   try {
@@ -96,12 +97,12 @@ interface ReceiveRow {
   expectQty: number | null
   qty: number | null
   unitPrice: number | null
+  amount: number | null
   poItemId: number | null
   hint?: PriceCheckResult | null
   boxSpec?: number | null
   boxCount?: number | null
   boxPrice?: number | null
-  importedTotal?: number | null
 }
 
 const receiveVisible = ref(false)
@@ -138,7 +139,7 @@ function fillReceiveFromDetail(detail: ReceiptDetail) {
     expectQty: i.expectQty == null ? null : Number(i.expectQty),
     qty: Number(i.qty),
     unitPrice: Number(i.unitPrice),
-    importedTotal: Number(i.amount) > 0 ? Number(i.amount) : null,
+    amount: Number(i.amount) > 0 ? roundTo(Number(i.amount), 2) : roundTo(Number(i.qty) * Number(i.unitPrice), 2),
     remark: i.remark || undefined,
     poItemId: i.poItemId ?? null,
     hint: null,
@@ -153,16 +154,16 @@ function quickReceive() {
   receiveForm.purchaseOrderId = null
   receiveForm.bizDate = new Date().toISOString().slice(0, 10)
   receiveForm.remark = ''
-  receiveForm.rows = [{ productId: null, expectQty: null, qty: null, unitPrice: null, poItemId: null, hint: null }]
+  receiveForm.rows = [{ productId: null, expectQty: null, qty: null, unitPrice: null, amount: null, poItemId: null, hint: null }]
   receiveVisible.value = true
 }
 
 function addReceiveRow() {
-  receiveForm.rows.push({ productId: null, expectQty: null, qty: null, unitPrice: null, poItemId: null, hint: null })
+  receiveForm.rows.push({ productId: null, expectQty: null, qty: null, unitPrice: null, amount: null, poItemId: null, hint: null })
 }
 
 function onReceiveProductChanged(row: ReceiveRow) {
-  row.boxSpec = row.boxCount = row.boxPrice = row.importedTotal = null
+  row.boxSpec = row.boxCount = row.boxPrice = null
   checkPrice(row, receiveForm.supplierId)
 }
 
@@ -171,14 +172,57 @@ function diffOf(row: ReceiveRow): number | null {
   return Number(row.qty) - Number(row.expectQty)
 }
 
+function roundTo(v: number, digits: number) {
+  return Number(v.toFixed(digits))
+}
+
+function isPos(v: number | null | undefined): v is number {
+  return v != null && Number.isFinite(v) && v > 0
+}
+
 const receiveTotal = computed(() =>
   receiveForm.rows.reduce((sum, r) => sum + receiptRowAmount(r), 0))
 
-function receiptRowAmount(row: ReceiveRow) { return row.importedTotal ?? (Number(row.qty) || 0) * (Number(row.unitPrice) || 0) }
-function updateReceiptNumber(row: ReceiveRow, field: 'qty' | 'unitPrice', value: number | null | undefined) {
-  const next = value ?? null
-  if (row[field] !== next) row.importedTotal = row.boxSpec = row.boxCount = row.boxPrice = null
+function receiptRowAmount(row: ReceiveRow) {
+  if (isPos(row.amount)) return row.amount
+  return (Number(row.qty) || 0) * (Number(row.unitPrice) || 0)
+}
+
+/** 数量 / 单价 / 金额三列联动：任意填满两项自动反推第三项 */
+function updateReceiptNumber(row: ReceiveRow, field: 'qty' | 'unitPrice' | 'amount', value: number | null | undefined) {
+  const next = value != null && Number.isFinite(value) ? value : null
+  if (row[field] === next) return
+  row.boxSpec = row.boxCount = row.boxPrice = null
   row[field] = next
+
+  if (field === 'qty') {
+    if (isPos(row.qty)) {
+      if (isPos(row.unitPrice)) {
+        row.amount = roundTo(row.qty * row.unitPrice, 2)
+      } else if (isPos(row.amount)) {
+        row.unitPrice = roundTo(row.amount / row.qty, 4)
+        checkPrice(row, receiveForm.supplierId)
+      }
+    }
+  } else if (field === 'unitPrice') {
+    if (isPos(row.unitPrice)) {
+      if (isPos(row.qty)) {
+        row.amount = roundTo(row.qty * row.unitPrice, 2)
+      } else if (isPos(row.amount)) {
+        row.qty = roundTo(row.amount / row.unitPrice, 3)
+      }
+      checkPrice(row, receiveForm.supplierId)
+    }
+  } else if (field === 'amount') {
+    if (isPos(row.amount)) {
+      if (isPos(row.qty)) {
+        row.unitPrice = roundTo(row.amount / row.qty, 4)
+        checkPrice(row, receiveForm.supplierId)
+      } else if (isPos(row.unitPrice)) {
+        row.qty = roundTo(row.amount / row.unitPrice, 3)
+      }
+    }
+  }
 }
 function receiptRowsComplete() {
   return receiveForm.rows.length > 0 && receiveForm.rows.every(r => r.productId && Number.isFinite(Number(r.qty))
@@ -197,7 +241,7 @@ function buildReceiptPayload() {
       qty: Number(r.qty),
       expectQty: r.expectQty,
       unitPrice: Number(r.unitPrice),
-      amount: r.importedTotal ?? null,
+      amount: isPos(r.amount) ? roundTo(r.amount, 2) : null,
       poItemId: r.poItemId,
       remark: r.remark || null,
     })),
@@ -461,18 +505,18 @@ onMounted(() => {
               <ProductSelect v-else v-model="row.productId" @update:model-value="onReceiveProductChanged(row)" />
               <div v-if="row.sourceName" class="mini">票面：{{ row.sourceName }}</div>
               <div v-if="row.boxSpec != null" class="mini" style="margin-top: 4px">
-                整件：{{ row.boxSpec }}/件 × {{ row.boxCount }} 件 · ¥{{ row.boxPrice }}/件 = ¥{{ Number(row.importedTotal).toFixed(2) }}
+                整件：{{ row.boxSpec }}/件 × {{ row.boxCount }} 件 · ¥{{ row.boxPrice }}/件 = ¥{{ Number(row.amount || 0).toFixed(2) }}
               </div>
             </td>
             <td v-if="receiveForm.purchaseOrderId"><span class="num">{{ row.expectQty ?? '—' }}</span></td>
-            <td><el-input-number :model-value="row.qty" :min="0.001" :controls="false" style="width: 80px" @update:model-value="(value: number | undefined) => updateReceiptNumber(row, 'qty', value)" /></td>
+            <td><el-input-number :model-value="row.qty" :min="0.001" :controls="false" placeholder="数量" style="width: 84px" @update:model-value="(value: number | undefined) => updateReceiptNumber(row, 'qty', value)" /></td>
             <td v-if="receiveForm.purchaseOrderId">
               <span v-if="diffOf(row) === null" class="mini">—</span>
               <span v-else-if="diffOf(row) === 0" class="chip c-green">✓ 一致</span>
               <span v-else class="chip c-amber">{{ diffOf(row)! > 0 ? '+' : '' }}{{ diffOf(row) }} 按实收</span>
             </td>
-            <td><el-input-number :model-value="row.unitPrice" :min="0.0001" :precision="4" :controls="false" style="width: 80px" @update:model-value="(value: number | undefined) => updateReceiptNumber(row, 'unitPrice', value)" @change="checkPrice(row, receiveForm.supplierId)" /></td>
-            <td><span class="num">{{ receiptRowAmount(row).toFixed(2) }}</span></td>
+            <td><el-input-number :model-value="row.unitPrice" :min="0.0001" :precision="4" :controls="false" placeholder="单价" style="width: 88px" @update:model-value="(value: number | undefined) => updateReceiptNumber(row, 'unitPrice', value)" /></td>
+            <td><el-input-number :model-value="row.amount" :min="0.01" :precision="2" :controls="false" placeholder="金额" style="width: 96px" @update:model-value="(value: number | undefined) => updateReceiptNumber(row, 'amount', value)" /></td>
             <td>
               <span v-if="row.hint" class="mini" :class="{ 'price-warn': row.hint.warn }">
                 {{ row.hint.warn ? '⚠️ ' : '' }}{{ hintText(row.hint) }}
@@ -488,7 +532,7 @@ onMounted(() => {
         <b class="num" style="color: var(--green)">合计 ¥{{ receiveTotal.toFixed(2) }}</b>
       </div>
       <p class="mini" style="margin-top: 8px">
-        💡 确认入库后：仓库账自动增加、进价变动自动写入采购价格本。
+        💡 实收数量、进货单价、金额任填两项自动反推第三项；确认入库后：仓库账自动增加、进价变动自动写入采购价格本。
       </p>
       <template #footer>
         <el-button :disabled="receiveSaving" @click="receiveVisible = false">关闭</el-button>
