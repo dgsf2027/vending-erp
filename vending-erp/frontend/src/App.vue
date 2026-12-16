@@ -3,6 +3,7 @@ import { onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElNotification } from 'element-plus'
 import DataFreshnessBar from '@/components/DataFreshnessBar.vue'
+import ScreenshotWidget from '@/components/ScreenshotWidget.vue'
 import TourOverlay from '@/components/TourOverlay.vue'
 import { importsApi, type ImportBatch } from '@/api/imports'
 import { useTour } from '@/composables/useTour'
@@ -208,8 +209,10 @@ watch(
       <router-view />
     </main>
 
+    <!-- 全局悬浮截图工具（模仿企业微信，可拖拽，Alt+A 快捷唤起） -->
+    <ScreenshotWidget />
     <!-- 全局悬浮「?」:任意页右下角,点开新手指引 -->
-    <button v-if="route.name !== 'guide'" class="help-fab" title="不懂?点我打开指引" @click="openGuide">?</button>
+    <button v-if="route.name !== 'guide'" class="help-fab" data-screenshot-ignore="true" title="不懂?点我打开指引" @click="openGuide">?</button>
     <!-- 逐页浮层引导遮罩(带我逛一圈) -->
     <TourOverlay />
   </div>
