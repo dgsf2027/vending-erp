@@ -15,6 +15,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.LocalDateTime;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -81,6 +82,40 @@ public class AuthController {
         u.setLastLoginAt(LocalDateTime.now());
         userMapper.updateById(u);
         return R.ok(tokenPayload(u), "登录成功");
+    }
+
+    @ApiOperation("凭邀请码重置密码")
+    @PostMapping("/reset-password")
+    @Transactional(rollbackFor = Exception.class)
+    public R<Map<String, Object>> resetPassword(@RequestBody Map<String, String> body) {
+        if (!isValidInviteCode(body.get("inviteCode"))) {
+            log.warn("[auth] reset_password invite_code_rejected");
+            throw new BizException(400, "邀请码不正确");
+        }
+        String account = trim(body.get("username"));
+        String password = body.get("password") == null ? "" : body.get("password");
+        if (account.isEmpty()) throw new BizException(400, "请输入账号或姓名");
+        if (password.length() < 8 || password.length() > 128) throw new BizException(400, "新密码至少 8 位");
+
+        AuthUser u = userMapper.selectOne(new LambdaQueryWrapper<AuthUser>()
+                .eq(AuthUser::getUsername, account).last("limit 1"));
+        if (u == null) {
+            List<AuthUser> byName = userMapper.selectList(new LambdaQueryWrapper<AuthUser>()
+                    .eq(AuthUser::getDisplayName, account).eq(AuthUser::getStatus, 1));
+            if (byName.size() == 1) {
+                u = byName.get(0);
+            } else if (byName.size() > 1) {
+                throw new BizException(400, "存在同名账号，请输入精确登录账号（或手机号）");
+            }
+        }
+        if (u == null || u.getStatus() == null || u.getStatus() != 1) {
+            throw new BizException(404, "未找到该账号或账号已停用");
+        }
+        u.setPasswordHash(PasswordHasher.hash(password));
+        u.setLastLoginAt(LocalDateTime.now());
+        userMapper.updateById(u);
+        log.info("[auth] reset_password ok username={}", u.getUsername());
+        return R.ok(tokenPayload(u), "密码已重设");
     }
 
     @ApiOperation("当前账号")
