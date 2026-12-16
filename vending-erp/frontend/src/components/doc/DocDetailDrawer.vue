@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { getDocDetail, type DocDetail } from '@/api/doc'
+import { calcPurchaseGross, calcPurchaseTax } from '@/utils/tax'
 import {
   pageMachines,
   pageOpLogs,
@@ -122,7 +123,15 @@ const confirmLogs = computed(() =>
           <span class="mini">供应商</span>
           <span>{{ head.supplierId ? (supplierMap[head.supplierId] ?? '供应商#' + head.supplierId) : '—' }}</span>
           <span class="mini">合计</span>
-          <b class="num">{{ n(head.totalQty) }} 件 · {{ money(head.totalAmount) }}</b>
+          <b class="num">
+            {{ n(head.totalQty) }} 件 ·
+            <template v-if="head.docType === '采购入库'">
+              货款 {{ money(head.totalAmount) }} + 税费(3%)
+              <span style="color: var(--amber)">{{ money(calcPurchaseTax(head.totalAmount)) }}</span>
+              = <span style="color: var(--green)">含税 {{ money(calcPurchaseGross(head.totalAmount)) }}</span>
+            </template>
+            <template v-else>{{ money(head.totalAmount) }}</template>
+          </b>
           <template v-if="head.redFlushOf">
             <span class="mini">红冲指向</span>
             <a class="doc-link" @click="openDoc(head.redFlushOf!)">原单 #{{ head.redFlushOf }}(点开看原单)→</a>

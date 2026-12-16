@@ -5,6 +5,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import top.aole.vend.common.exception.BizException;
+import top.aole.vend.common.util.PurchaseTax;
 import top.aole.vend.modules.doc.domain.entity.DocHead;
 import top.aole.vend.modules.doc.domain.entity.DocItem;
 import top.aole.vend.modules.doc.domain.enums.DocStatus;
@@ -124,8 +125,9 @@ public class RedFlushService {
             payable.put("enabled", true);
             payable.put("note", settleBillService.previewPurchaseRedFlushChain(originDocId)
                     + ";应付余额为实时推算(期初+Σ采购−Σ退货−Σ抵扣−Σ付款),红冲落账后自动反映");
-            payable.put("wouldReverseAmount",
-                    origin.getTotalAmount() == null ? BigDecimal.ZERO : origin.getTotalAmount().negate());
+            BigDecimal originAmt = origin.getTotalAmount() == null ? BigDecimal.ZERO : origin.getTotalAmount();
+            BigDecimal reverseAmt = type == DocType.PURCHASE_IN ? PurchaseTax.grossOf(originAmt) : originAmt;
+            payable.put("wouldReverseAmount", reverseAmt.negate());
             p.setPayableImpact(payable);
         }
 

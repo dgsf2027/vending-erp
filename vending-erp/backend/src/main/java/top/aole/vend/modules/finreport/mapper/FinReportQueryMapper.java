@@ -38,12 +38,20 @@ public interface FinReportQueryMapper {
 
     // ============================== 利润表取数 ==============================
 
-    /** 可选月份 = 销售入账月 ∪ 流水入账月(升序) */
+    /** 可选月份 = 销售入账月 ∪ 流水入账月 ∪ 已确认采购入账月(升序) */
     @Select("SELECT DISTINCT p FROM (" +
             "SELECT book_period AS p FROM yc_vend_sale_record WHERE book_period IS NOT NULL " +
-            "UNION SELECT book_period FROM yc_vend_cash_flow WHERE is_deleted=0 AND book_period IS NOT NULL" +
+            "UNION SELECT book_period FROM yc_vend_cash_flow WHERE is_deleted=0 AND book_period IS NOT NULL " +
+            "UNION SELECT book_period FROM yc_vend_doc_head WHERE is_deleted=0 AND doc_type='采购入库' " +
+            "AND doc_status IN ('已确认','待结算','已结算','已完成') AND book_period IS NOT NULL" +
             ") t ORDER BY p")
     List<String> bookPeriods();
+
+    /** 当月已确认有效采购入库 3% 税费合计(排除草稿/作废/已红冲,与驾驶舱采购投入同口径) */
+    @Select("SELECT COALESCE(SUM(ROUND(total_amount * 0.03, 2)), 0) FROM yc_vend_doc_head " +
+            "WHERE doc_type='采购入库' AND doc_status IN ('已确认','待结算','已结算','已完成') " +
+            "AND book_period=#{period} AND is_deleted=0")
+    BigDecimal purchaseTaxByBookPeriod(@Param("period") String period);
 
     /** 某入账月全部销售行(利润表口径原料;成本用 CostEngine replay 按 saleId 结转,不依赖回写) */
     @Select("SELECT id, amount_received AS amountReceived, order_type AS orderType, " +

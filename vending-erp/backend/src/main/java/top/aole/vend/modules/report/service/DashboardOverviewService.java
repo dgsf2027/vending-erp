@@ -4,6 +4,7 @@ import cn.hutool.core.util.StrUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import top.aole.vend.common.util.PurchaseTax;
 import top.aole.vend.modules.basedata.domain.entity.Machine;
 import top.aole.vend.modules.basedata.domain.entity.Product;
 import top.aole.vend.modules.basedata.infrastructure.mapper.MachineMapper;
@@ -158,6 +159,8 @@ public class DashboardOverviewService {
         }
 
         resp.setPurchaseAmt(scale2(curr.purchaseAmt));
+        resp.setPurchaseTaxAmt(scale2(curr.purchaseTaxAmt));
+        resp.setPurchaseGrossAmt(scale2(curr.purchaseAmt.add(curr.purchaseTaxAmt)));
         resp.setPurchaseQty(strip(curr.purchaseQty));
         resp.setPurchaseDocCount(curr.purchaseDocCount);
 
@@ -167,7 +170,9 @@ public class DashboardOverviewService {
         // ---- 费用 / 损耗 / 补贴 / 经营利润 ----
         String fromPeriod = rangeStart(scope, period);
         String toPeriod = rangeEnd(scope, period);
-        fillProfitLines(resp, scope, period, fromPeriod, toPeriod, curr.hasCostData ? curr.costedSalesAmt.subtract(curr.costAmt) : (curr.totalNonTestRows == 0 ? BigDecimal.ZERO : null), curr.costedSalesAmt);
+        fillProfitLines(resp, scope, period, fromPeriod, toPeriod,
+                curr.hasCostData ? curr.costedSalesAmt.subtract(curr.costAmt) : (curr.totalNonTestRows == 0 ? BigDecimal.ZERO : null),
+                curr.costedSalesAmt, curr.purchaseTaxAmt);
 
         // ---- 环/同比 ----
         if (SCOPE_MONTH.equals(scope)) {
@@ -357,6 +362,9 @@ public class DashboardOverviewService {
             BigDecimal dAmt = nz(d.getTotalAmount());
             BigDecimal dQty = nz(d.getTotalQty());
             st.purchaseAmt = st.purchaseAmt.add(dAmt);
+            if ("采购入库".equals(d.getDocType())) {
+                st.purchaseTaxAmt = st.purchaseTaxAmt.add(PurchaseTax.taxOf(dAmt));
+            }
             st.purchaseQty = st.purchaseQty.add(dQty);
             st.purchaseDocCount++;
 
@@ -383,7 +391,8 @@ public class DashboardOverviewService {
 
     private void fillProfitLines(DashboardResp resp, String scope, String period,
                                  String fromPeriod, String toPeriod,
-                                 BigDecimal grossProfit, BigDecimal costedSalesAmt) {
+                                 BigDecimal grossProfit, BigDecimal costedSalesAmt,
+                                 BigDecimal purchaseTaxAmt) {
         Map<String, BigDecimal> lineNet = new HashMap<>();
         List<MoneyDtos.PlSummaryRow> plRows = cashFlowQueryService.plMonthlySummary(fromPeriod, toPeriod);
         if (plRows != null) {
@@ -430,6 +439,7 @@ public class DashboardOverviewService {
 
         if (grossProfit != null) {
             BigDecimal operating = grossProfit
+                    .subtract(nz(purchaseTaxAmt))
                     .subtract(platformFeeAmt)
                     .subtract(expenseAmt)
                     .subtract(lossAmt)
@@ -878,6 +888,7 @@ public class DashboardOverviewService {
         final Set<Long> noCostSkus = new HashSet<>();
 
         BigDecimal purchaseAmt = BigDecimal.ZERO;
+        BigDecimal purchaseTaxAmt = BigDecimal.ZERO;
         BigDecimal purchaseQty = BigDecimal.ZERO;
         int purchaseDocCount;
 

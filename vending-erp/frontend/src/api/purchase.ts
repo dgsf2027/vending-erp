@@ -113,6 +113,9 @@ export interface ReceiptListRow {
   purchaseOrderId?: number | null
   totalQty: number | string
   totalAmount: number | string
+  taxRate?: number | string
+  taxAmount?: number | string
+  taxIncludedAmount?: number | string
   itemCount: number
   diffCount: number
   remark?: string | null

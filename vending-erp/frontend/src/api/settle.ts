@@ -26,6 +26,8 @@ export interface SupplierOverviewRow {
   accountDays?: number | null
   coopStatus: string
   openingPayable: number | string
+  purchaseBaseTotal?: number | string
+  purchaseTaxTotal?: number | string
   purchaseTotal: number | string
   returnTotal: number | string
   deductionTotal: number | string
@@ -96,6 +98,8 @@ export interface StatementResp {
     bizDate: string
     refNo: string
     lineType: string
+    baseAmount?: number | string
+    taxAmount?: number | string
     amount: number | string
     balance: number | string
     remark?: string | null

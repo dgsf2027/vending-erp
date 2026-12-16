@@ -4,6 +4,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
+import top.aole.vend.common.util.PurchaseTax;
 import top.aole.vend.modules.basedata.domain.entity.Supplier;
 import top.aole.vend.modules.basedata.infrastructure.mapper.SupplierMapper;
 import top.aole.vend.modules.doc.domain.entity.DocHead;
@@ -38,10 +39,10 @@ public class SettleBillGenerator {
                 || head.getSupplierId() == null) {
             return;
         }
-        BigDecimal amount = head.getTotalAmount() == null ? BigDecimal.ZERO : head.getTotalAmount();
+        BigDecimal amount = PurchaseTax.grossOf(head.getTotalAmount());
         LocalDate dueDate = dueDateOf(head.getSupplierId(), head.getBizDate());
         SettleBill bill = settleBillService.createFromPurchase(head, amount, dueDate);
-        log.info("应付结算单自动生成:采购入库[{}] → 结算单[{}] 应结 {}", head.getDocNo(), bill.getBillNo(), amount);
+        log.info("应付结算单自动生成:采购入库[{}] → 结算单[{}] 含税应结 {}", head.getDocNo(), bill.getBillNo(), amount);
     }
 
     private LocalDate dueDateOf(Long supplierId, LocalDate bizDate) {

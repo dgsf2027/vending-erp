@@ -31,12 +31,25 @@ public interface PayableQueryMapper {
             "AND doc_status IN (" + CONFIRMED_STATES + ") AND is_deleted=0")
     BigDecimal purchaseTotal(@Param("supplierId") Long supplierId);
 
+    /** Σ已确认采购税费(逐单 3% 两位小数汇总,含已红冲原单) */
+    @Select("SELECT COALESCE(SUM(ROUND(total_amount * 0.03, 2)),0) FROM yc_vend_doc_head " +
+            "WHERE supplier_id=#{supplierId} AND doc_type='采购入库' " +
+            "AND doc_status IN (" + CONFIRMED_STATES + ") AND is_deleted=0")
+    BigDecimal purchaseTaxTotal(@Param("supplierId") Long supplierId);
+
     /** Σ采购红冲(红冲单指向采购入库原单) */
     @Select("SELECT COALESCE(SUM(h.total_amount),0) FROM yc_vend_doc_head h " +
             "JOIN yc_vend_doc_head o ON o.id=h.red_flush_of " +
             "WHERE h.supplier_id=#{supplierId} AND h.doc_type='红冲' AND o.doc_type='采购入库' " +
             "AND h.doc_status IN ('已确认','已完成') AND h.is_deleted=0")
     BigDecimal purchaseRedTotal(@Param("supplierId") Long supplierId);
+
+    /** Σ采购红冲税费(与原单逐单 3% 对应抵消) */
+    @Select("SELECT COALESCE(SUM(ROUND(h.total_amount * 0.03, 2)),0) FROM yc_vend_doc_head h " +
+            "JOIN yc_vend_doc_head o ON o.id=h.red_flush_of " +
+            "WHERE h.supplier_id=#{supplierId} AND h.doc_type='红冲' AND o.doc_type='采购入库' " +
+            "AND h.doc_status IN ('已确认','已完成') AND h.is_deleted=0")
+    BigDecimal purchaseRedTaxTotal(@Param("supplierId") Long supplierId);
 
     /** Σ退货(带供应商的退库=退供) */
     @Select("SELECT COALESCE(SUM(total_amount),0) FROM yc_vend_doc_head " +

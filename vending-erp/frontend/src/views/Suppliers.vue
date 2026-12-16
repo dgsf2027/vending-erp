@@ -309,7 +309,7 @@ function exportStatement() {
       <span class="sub">跟谁拿货、什么价、欠多少、结了没 —— 每家一张卡</span>
     </div>
     <p class="ledger-note">
-      应付余额 = 期初 + 拿货 − 退货 − 兑换抵扣 − 已付,<b>系统实时算,不用人记</b>;对账单一键导出发微信给供应商核对。
+      应付余额 = 期初 + 含税拿货(货款×1.03) − 退货 − 兑换抵扣 − 已付,<b>系统实时算,不用人记</b>;对账单一键导出发微信给供应商核对。
     </p>
 
     <!-- ⚡任务来源 + 编号流程条(七律#2:领着人干活) -->
@@ -341,7 +341,9 @@ function exportStatement() {
         </h4>
         <div class="id">{{ s.contact || '—' }} · {{ s.settleMethod }}<template v-if="s.settleMethod === '月结'">{{ s.accountDays }}天</template></div>
         <div class="mrow"><span>期初</span><b>¥{{ fmt(s.openingPayable) }}</b></div>
-        <div class="mrow"><span>累计拿货</span><b>¥{{ fmt(s.purchaseTotal) }}</b></div>
+        <div class="mrow"><span>累计货款</span><b>¥{{ fmt(s.purchaseBaseTotal ?? s.purchaseTotal) }}</b></div>
+        <div class="mrow"><span>采购税费(3%)</span><b class="amber">¥{{ fmt(s.purchaseTaxTotal ?? 0) }}</b></div>
+        <div class="mrow"><span>含税拿货合计</span><b>¥{{ fmt(s.purchaseTotal) }}</b></div>
         <div class="mrow"><span>兑换抵扣</span><b class="green">−¥{{ fmt(s.deductionTotal) }}</b></div>
         <div class="mrow"><span>已付</span><b>¥{{ fmt(s.paymentTotal) }}</b></div>
         <div class="mrow balance">
@@ -499,7 +501,7 @@ function exportStatement() {
       <el-card shadow="never" class="mb-12" v-loading="detailLoading">
         <h3 class="card-h">
           📄 {{ selected.supplierName }} · 往来对账单
-          <span class="hint">期初 + 拿货 − 抵扣 − 付款 = 期末 · 一键导出发微信</span>
+          <span class="hint">期初 + 含税拿货(×1.03) − 抵扣 − 付款 = 期末 · 一键导出发微信</span>
           <el-button size="small" style="margin-left: auto" @click="exportStatement">🖨 导出对账单</el-button>
         </h3>
         <el-table v-if="statement" :data="statement.lines" size="small">
@@ -508,11 +510,13 @@ function exportStatement() {
           </el-table-column>
           <el-table-column label="事项" min-width="220">
             <template #default="{ row }">
-              {{ row.lineType }} {{ row.refNo }}<span v-if="row.remark" class="mini"> · {{ row.remark }}</span>
+              {{ row.lineType }} {{ row.refNo }}
+              <span v-if="row.taxAmount != null" class="mini" style="color: var(--amber)">（货款 ¥{{ fmt(row.baseAmount) }} + 税 ¥{{ fmt(row.taxAmount) }}）</span>
+              <span v-if="row.remark" class="mini"> · {{ row.remark }}</span>
               <span v-if="row.accountName" class="mini">({{ row.accountName }})</span>
             </template>
           </el-table-column>
-          <el-table-column label="拿货 +" align="right" width="110">
+          <el-table-column label="拿货(含税) +" align="right" width="120">
             <template #default="{ row }"><span class="num">{{ row.lineType.startsWith('拿货') ? fmt(row.amount) : '' }}</span></template>
           </el-table-column>
           <el-table-column label="抵扣 −" align="right" width="110">

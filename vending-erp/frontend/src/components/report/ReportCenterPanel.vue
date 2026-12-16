@@ -337,7 +337,7 @@ async function doBindUnbound(g: UnboundSaleGroup) {
         <!-- 简版利润表 -->
         <el-tab-pane label="利润表" name="profit">
           <p class="mini" style="margin: 0 0 10px">
-            口径 §13.1：毛利 − 平台手续费 − 杂费 − 损耗 ± 成本调整 + 其他收入 ± 上期调整 = <b>经营利润</b>；按<b>入账月</b>聚合，每类资金流水在利润表有且只有一个去处。
+            口径：毛利 − 采购税费(3%) − 平台手续费 − 杂费 − 损耗 ± 成本调整 + 其他收入 ± 上期调整 = <b>经营利润</b>；按<b>入账月</b>聚合，每类资金流水在利润表有且只有一个去处。
           </p>
           <el-alert v-if="profit?.settleBanner" type="warning" :closable="false" class="mb-8px">
             <template #title>{{ profit.settleBanner }}</template>

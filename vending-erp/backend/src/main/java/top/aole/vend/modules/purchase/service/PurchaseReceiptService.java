@@ -4,6 +4,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import top.aole.vend.common.exception.BizException;
+import top.aole.vend.common.util.PurchaseTax;
 import top.aole.vend.modules.doc.domain.entity.DocHead;
 import top.aole.vend.modules.doc.domain.enums.DocStatus;
 import top.aole.vend.modules.doc.domain.enums.DocType;
@@ -132,9 +133,16 @@ public class PurchaseReceiptService {
 
     // ============================== 查询 ==============================
 
-    /** 采购入库单列表(带供应商名/品项数/差异行数) */
+    /** 采购入库单列表(带供应商名/品项数/差异行数/3%税费与含税总额) */
     public List<Map<String, Object>> receiptList() {
-        return priceMapper.receiptList();
+        List<Map<String, Object>> rows = priceMapper.receiptList();
+        for (Map<String, Object> row : rows) {
+            BigDecimal base = PurchaseTax.toDecimal(row.get("totalAmount"));
+            row.put("taxRate", PurchaseTax.RATE);
+            row.put("taxAmount", PurchaseTax.taxOf(base));
+            row.put("taxIncludedAmount", PurchaseTax.grossOf(base));
+        }
+        return rows;
     }
 
     /** 采购入库单详情:头 + 明细(应收/实收两列,带差异) */

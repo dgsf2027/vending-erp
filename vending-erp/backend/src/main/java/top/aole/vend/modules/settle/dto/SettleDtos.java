@@ -71,6 +71,11 @@ public final class SettleDtos {
         private Integer accountDays;
         private String coopStatus;
         private BigDecimal openingPayable;
+        /** 累计未税货款(不含 3% 税费) */
+        private BigDecimal purchaseBaseTotal;
+        /** 累计采购税费(3%) */
+        private BigDecimal purchaseTaxTotal;
+        /** 累计含税拿货(= 未税货款 + 3% 税费) */
         private BigDecimal purchaseTotal;
         private BigDecimal returnTotal;
         private BigDecimal deductionTotal;

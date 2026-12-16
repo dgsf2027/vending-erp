@@ -10,6 +10,7 @@ import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.springframework.stereotype.Service;
 import top.aole.vend.common.exception.BizException;
+import top.aole.vend.common.util.PurchaseTax;
 import top.aole.vend.modules.basedata.domain.entity.Supplier;
 import top.aole.vend.modules.basedata.infrastructure.mapper.SupplierMapper;
 import top.aole.vend.modules.settle.domain.entity.Deduction;
@@ -67,7 +68,9 @@ public class PayableService {
     public SettleDtos.SupplierOverviewRow overviewOf(Supplier supplier) {
         Long id = supplier.getId();
         BigDecimal opening = nz(supplier.getOpeningPayable());
-        BigDecimal purchase = queryMapper.purchaseTotal(id).subtract(queryMapper.purchaseRedTotal(id));
+        BigDecimal purchaseBase = queryMapper.purchaseTotal(id).subtract(queryMapper.purchaseRedTotal(id));
+        BigDecimal purchaseTax = queryMapper.purchaseTaxTotal(id).subtract(queryMapper.purchaseRedTaxTotal(id));
+        BigDecimal purchase = purchaseBase.add(purchaseTax);
         BigDecimal ret = queryMapper.returnTotal(id).subtract(queryMapper.returnRedTotal(id));
         BigDecimal deduction = queryMapper.usedDeductionTotal(id);
         BigDecimal payment = queryMapper.paymentTotal(id);
@@ -82,6 +85,8 @@ public class PayableService {
         row.setAccountDays(supplier.getAccountDays());
         row.setCoopStatus(supplier.getCoopStatus());
         row.setOpeningPayable(opening);
+        row.setPurchaseBaseTotal(purchaseBase);
+        row.setPurchaseTaxTotal(purchaseTax);
         row.setPurchaseTotal(purchase);
         row.setReturnTotal(ret);
         row.setDeductionTotal(deduction);
@@ -142,12 +147,20 @@ public class PayableService {
         BigDecimal running = opening;
         List<Map<String, Object>> out = new ArrayList<>();
         for (Map<String, Object> line : lines) {
-            BigDecimal amount = new BigDecimal(String.valueOf(line.get("amount")));
+            BigDecimal baseAmount = new BigDecimal(String.valueOf(line.get("amount")));
             String type = String.valueOf(line.get("lineType"));
-            // 拿货(含红冲负项)加余额;退货/抵扣/付款减余额
+            // 拿货(含红冲负项)按含 3% 税总额加余额;退货/抵扣/付款减余额
             boolean add = type.startsWith("拿货");
-            running = add ? running.add(amount) : running.subtract(amount);
             Map<String, Object> row = new LinkedHashMap<>(line);
+            BigDecimal effectiveAmount = baseAmount;
+            if (add) {
+                BigDecimal taxAmount = PurchaseTax.taxOf(baseAmount);
+                effectiveAmount = baseAmount.add(taxAmount);
+                row.put("baseAmount", baseAmount);
+                row.put("taxAmount", taxAmount);
+                row.put("amount", effectiveAmount);
+            }
+            running = add ? running.add(effectiveAmount) : running.subtract(effectiveAmount);
             row.put("balance", running);
             out.add(row);
         }
@@ -178,7 +191,7 @@ public class PayableService {
             opening.createCell(6).setCellValue(stmt.getOpening().doubleValue());
 
             Row header = sheet.createRow(r++);
-            String[] heads = {"日期", "单号", "事项", "拿货 +", "抵扣 −", "退货/付款 −", "余额"};
+            String[] heads = {"日期", "单号", "事项", "拿货(含3%税) +", "抵扣 −", "退货/付款 −", "余额"};
             for (int i = 0; i < heads.length; i++) {
                 cell(header, i, heads[i], boldStyle);
             }
@@ -188,7 +201,8 @@ public class PayableService {
                 row.createCell(1).setCellValue(String.valueOf(line.get("refNo")));
                 String type = String.valueOf(line.get("lineType"));
                 String remark = line.get("remark") == null ? "" : String.valueOf(line.get("remark"));
-                row.createCell(2).setCellValue(type + (remark.isEmpty() ? "" : "·" + remark));
+                String taxNote = line.get("taxAmount") == null ? "" : "（含3%税 ¥" + line.get("taxAmount") + "）";
+                row.createCell(2).setCellValue(type + taxNote + (remark.isEmpty() ? "" : "·" + remark));
                 double amount = new BigDecimal(String.valueOf(line.get("amount"))).doubleValue();
                 if (type.startsWith("拿货")) {
                     row.createCell(3).setCellValue(amount);

@@ -349,6 +349,8 @@ export interface DashboardResp {
   noCostSkuCount: number
 
   purchaseAmt: number
+  purchaseTaxAmt?: number
+  purchaseGrossAmt?: number
   purchaseQty: number
   purchaseDocCount: number
 

@@ -245,7 +245,8 @@ const trendTitle = computed(() => {
 const purchaseSalesRatio = computed(() => {
   const d = dash.value
   if (!d || !d.salesAmt || Number(d.salesAmt) <= 0) return null
-  return ((Number(d.purchaseAmt ?? 0) / Number(d.salesAmt)) * 100).toFixed(1)
+  const gross = Number(d.purchaseGrossAmt ?? d.purchaseAmt ?? 0)
+  return ((gross / Number(d.salesAmt)) * 100).toFixed(1)
 })
 
 /** 盈利结构条(占已算成本销售额比例) */
@@ -258,7 +259,7 @@ const profitStructure = computed(() => {
   const costPct = Math.max(0, Math.min(100, (Number(d.costAmt ?? 0) / base) * 100))
   const expenseTotal = Math.max(
     0,
-    Number(d.platformFeeAmt ?? 0) + Number(d.expenseAmt ?? 0) + Number(d.lossAmt ?? 0),
+    Number(d.purchaseTaxAmt ?? 0) + Number(d.platformFeeAmt ?? 0) + Number(d.expenseAmt ?? 0) + Number(d.lossAmt ?? 0),
   )
   const expPct = Math.max(0, Math.min(100 - costPct, (expenseTotal / base) * 100))
   const netPct = Math.max(0, 100 - costPct - expPct)
@@ -621,17 +622,17 @@ onMounted(async () => {
             {{ money2(dash?.operatingProfit) }}
           </div>
           <div class="sub-metrics">
-            <span class="mini">手续费 {{ money(dash?.platformFeeAmt) }} · 杂费 {{ money(dash?.expenseAmt) }} · 损耗 {{ money(dash?.lossAmt) }}</span>
+            <span class="mini">税费(3%) {{ money(dash?.purchaseTaxAmt) }} · 手续费 {{ money(dash?.platformFeeAmt) }} · 杂费 {{ money(dash?.expenseAmt) }} · 损耗 {{ money(dash?.lossAmt) }}</span>
           </div>
           <div class="human">
-            人话:毛利扣完手续费、杂费、损耗再加赔付/补贴({{ money(dash?.otherIncomeAmt) }})后真正落袋的利润。
+            人话:毛利扣完采购税费、手续费、杂费、损耗再加赔付/补贴({{ money(dash?.otherIncomeAmt) }})后真正落袋的利润。
           </div>
         </div>
 
         <!-- 4. 采购入库投入 -->
         <div class="ledger-card stat stat-clickable" @click="router.push('/purchase')">
           <div class="lb">
-            <span>🚛 采购入库投入</span>
+            <span>🚛 采购入库投入（含税）</span>
             <span
               v-if="dash?.compareLabel && dash?.purchaseGrowthPct != null"
               class="growth-pill"
@@ -640,15 +641,16 @@ onMounted(async () => {
               {{ dash.compareLabel }} {{ growthText(dash.purchaseGrowthPct) }}
             </span>
           </div>
-          <div class="vv num">{{ money2(dash?.purchaseAmt) }}</div>
+          <div class="vv num">{{ money2(dash?.purchaseGrossAmt ?? dash?.purchaseAmt) }}</div>
           <div class="sub-metrics">
             <span class="mini">
-              入库 <b>{{ dash?.purchaseDocCount ?? 0 }}</b> 单 · <b>{{ numFmt(dash?.purchaseQty) }}</b> 件
+              货款 <b>{{ money2(dash?.purchaseAmt) }}</b> + 税费(3%) <b style="color: var(--amber)">{{ money2(dash?.purchaseTaxAmt) }}</b>
+              · <b>{{ dash?.purchaseDocCount ?? 0 }}</b> 单 · <b>{{ numFmt(dash?.purchaseQty) }}</b> 件
               <template v-if="purchaseSalesRatio"> · 采销比 {{ purchaseSalesRatio }}%</template>
             </span>
           </div>
           <div class="human">
-            人话:期内已确认采购入库与期初建账金额;采销比高于 100% 说明在备货扩库存。
+            人话:期内已确认采购含税投入(货款×1.03);采销比高于 100% 说明在备货扩库存。
           </div>
         </div>
 
@@ -978,6 +980,10 @@ onMounted(async () => {
               <tr class="pl-sub">
                 <td><b>= 销售毛利</b></td>
                 <td class="num"><b>{{ money2(dash?.grossProfit) }}</b></td>
+              </tr>
+              <tr>
+                <td>减:采购税费(3%)</td>
+                <td class="num">{{ signedMoney2(-Number(dash?.purchaseTaxAmt ?? 0)) }}</td>
               </tr>
               <tr>
                 <td>减:平台手续费 / 杂费支出</td>

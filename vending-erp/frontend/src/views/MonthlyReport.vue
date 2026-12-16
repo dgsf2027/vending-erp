@@ -228,7 +228,7 @@ onMounted(async () => {
           <el-table :data="pkg.payable.suppliers" size="small" border>
             <el-table-column label="供应商" prop="supplierName" min-width="130" />
             <el-table-column label="结算方式" prop="settleMethod" width="100" />
-            <el-table-column label="本期采购" align="right" width="100"><template #default="{ row }">{{ money(row.purchaseTotal) }}</template></el-table-column>
+            <el-table-column label="本期采购(含3%税)" align="right" width="130"><template #default="{ row }">{{ money(row.purchaseTotal) }}</template></el-table-column>
             <el-table-column label="本期付款" align="right" width="100"><template #default="{ row }">{{ money(row.paymentTotal) }}</template></el-table-column>
             <el-table-column label="应付余额" align="right" width="110">
               <template #default="{ row }">

@@ -14,6 +14,7 @@ import {
   updateReceipt, deleteReceiptDraft,
   type PriceCheckResult, type ReceiptDetail, type ReceiptListRow,
 } from '@/api/purchase'
+import { calcPurchaseGross, calcPurchaseTax } from '@/utils/tax'
 
 /**
  * 采购入库页:
@@ -182,6 +183,8 @@ function isPos(v: number | null | undefined): v is number {
 
 const receiveTotal = computed(() =>
   receiveForm.rows.reduce((sum, r) => sum + receiptRowAmount(r), 0))
+const receiveTax = computed(() => calcPurchaseTax(receiveTotal.value))
+const receiveGrossTotal = computed(() => calcPurchaseGross(receiveTotal.value))
 
 function receiptRowAmount(row: ReceiveRow) {
   if (isPos(row.amount)) return row.amount
@@ -319,6 +322,23 @@ const removedReceiptStatuses = ['已作废', '已红冲']
 const removableReceiptStatuses = ['草稿', '待确认', '已确认', '待结算', '已结算']
 const removedReceiptCount = computed(() => receipts.value.filter(row => removedReceiptStatuses.includes(row.docStatus)).length)
 const visibleReceipts = computed(() => receipts.value.filter(row => showRemovedReceipts.value || !removedReceiptStatuses.includes(row.docStatus)))
+const confirmedReceiptStatuses = ['已确认', '待结算', '已结算', '已完成']
+
+function receiptTaxAmount(row: Pick<ReceiptListRow, 'totalAmount' | 'taxAmount'>) {
+  return row.taxAmount != null ? Number(row.taxAmount) : calcPurchaseTax(row.totalAmount)
+}
+
+function receiptGrossAmount(row: Pick<ReceiptListRow, 'totalAmount' | 'taxIncludedAmount'>) {
+  return row.taxIncludedAmount != null ? Number(row.taxIncludedAmount) : calcPurchaseGross(row.totalAmount)
+}
+
+const activeReceiptTotals = computed(() => {
+  const confirmed = receipts.value.filter((row) => confirmedReceiptStatuses.includes(row.docStatus))
+  const base = confirmed.reduce((sum, row) => sum + Number(row.totalAmount || 0), 0)
+  const tax = confirmed.reduce((sum, row) => sum + receiptTaxAmount(row), 0)
+  const gross = confirmed.reduce((sum, row) => sum + receiptGrossAmount(row), 0)
+  return { count: confirmed.length, base, tax, gross }
+})
 
 async function removeReceipt(row: Pick<ReceiptListRow, 'id' | 'docNo' | 'docStatus' | 'totalAmount'>) {
   if (deletingReceiptId.value !== null || !removableReceiptStatuses.includes(row.docStatus)) return
@@ -422,7 +442,14 @@ onMounted(() => {
         </span>
       </h3>
       <div class="receipt-list-tools">
-        <span class="mini">共 {{ visibleReceipts.length }} 张</span>
+        <span class="mini">
+          共 {{ visibleReceipts.length }} 张
+          <template v-if="activeReceiptTotals.count > 0">
+            · 已确认 {{ activeReceiptTotals.count }} 张合计：货款 <b class="num">¥{{ activeReceiptTotals.base.toFixed(2) }}</b>
+            + 税费(3%) <b class="num tax-num">¥{{ activeReceiptTotals.tax.toFixed(2) }}</b>
+            = 含税总额 <b class="num" style="color: var(--green)">¥{{ activeReceiptTotals.gross.toFixed(2) }}</b>
+          </template>
+        </span>
         <el-checkbox v-model="showRemovedReceipts" size="small">显示已删除/撤销（{{ removedReceiptCount }}）</el-checkbox>
       </div>
       <el-table :data="visibleReceipts" size="small" row-key="id" data-testid="purchase-receipts">
@@ -434,19 +461,25 @@ onMounted(() => {
         <el-table-column label="日期" width="100">
           <template #default="{ row }"><span class="num">{{ row.bizDate }}</span></template>
         </el-table-column>
-        <el-table-column label="供应商" min-width="100">
+        <el-table-column label="供应商" min-width="92">
           <template #default="{ row }">{{ row.supplierName || '—' }}</template>
         </el-table-column>
-        <el-table-column label="品项" width="60" align="right">
+        <el-table-column label="品项" width="56" align="right">
           <template #default="{ row }"><span class="num">{{ row.itemCount }}</span></template>
         </el-table-column>
-        <el-table-column label="数量" width="80" align="right">
+        <el-table-column label="数量" width="74" align="right">
           <template #default="{ row }"><span class="num">{{ Number(row.totalQty) }}</span></template>
         </el-table-column>
-        <el-table-column label="金额" width="100" align="right">
+        <el-table-column label="货款金额" width="100" align="right">
           <template #default="{ row }"><span class="num">¥{{ Number(row.totalAmount).toFixed(2) }}</span></template>
         </el-table-column>
-        <el-table-column label="状态" width="180">
+        <el-table-column label="税费(3%)" width="94" align="right">
+          <template #default="{ row }"><span class="num tax-num">¥{{ receiptTaxAmount(row).toFixed(2) }}</span></template>
+        </el-table-column>
+        <el-table-column label="含税总额" width="108" align="right">
+          <template #default="{ row }"><b class="num" style="color: var(--green)">¥{{ receiptGrossAmount(row).toFixed(2) }}</b></template>
+        </el-table-column>
+        <el-table-column label="状态" width="140">
           <template #default="{ row }">
             <span class="chip" :class="docStatusChip(row.docStatus)">{{ row.docStatus }}</span>
             <span v-if="row.diffCount > 0" class="chip c-amber" style="margin-left: 4px">实收差异 {{ row.diffCount }} 行</span>
@@ -527,9 +560,13 @@ onMounted(() => {
         </tbody>
       </table>
       <el-button v-if="!receiveForm.purchaseOrderId" link type="primary" @click="addReceiveRow">＋ 添加一行</el-button>
-      <div style="margin-top: 10px; display: flex; align-items: center; gap: 16px">
-        <el-input v-model="receiveForm.remark" placeholder="备注(如:少2瓶已电话供应商)" style="flex: 1" />
-        <b class="num" style="color: var(--green)">合计 ¥{{ receiveTotal.toFixed(2) }}</b>
+      <div style="margin-top: 10px; display: flex; align-items: center; gap: 16px; flex-wrap: wrap">
+        <el-input v-model="receiveForm.remark" placeholder="备注(如:少2瓶已电话供应商)" style="flex: 1; min-width: 240px" />
+        <div class="tax-summary">
+          <span class="mini">货款 <b class="num">¥{{ receiveTotal.toFixed(2) }}</b></span>
+          <span class="mini">+ 税费(3%) <b class="num tax-num">¥{{ receiveTax.toFixed(2) }}</b></span>
+          <b class="num" style="color: var(--green)">= 含税总额 ¥{{ receiveGrossTotal.toFixed(2) }}</b>
+        </div>
       </div>
       <p class="mini" style="margin-top: 8px">
         💡 实收数量、进货单价、金额任填两项自动反推第三项；确认入库后：仓库账自动增加、进价变动自动写入采购价格本。
@@ -545,7 +582,9 @@ onMounted(() => {
     <el-dialog v-model="receiptDetailVisible" :title="`📄 ${receiptDetail?.head.docNo || ''} · ${receiptDetail?.head.docStatus || ''}`" width="680px">
       <p class="mini" style="margin-top: 0">
         日期:{{ receiptDetail?.head.bizDate }} · 供应商:{{ supplierMap[receiptDetail?.head.supplierId || 0] || '—' }}
-        · 合计 <b class="num">¥{{ Number(receiptDetail?.head.totalAmount || 0).toFixed(2) }}</b>
+        · 货款 <b class="num">¥{{ Number(receiptDetail?.head.totalAmount || 0).toFixed(2) }}</b>
+        · 税费(3%) <b class="num tax-num">¥{{ calcPurchaseTax(receiptDetail?.head.totalAmount).toFixed(2) }}</b>
+        · 含税总额 <b class="num" style="color: var(--green)">¥{{ calcPurchaseGross(receiptDetail?.head.totalAmount).toFixed(2) }}</b>
       </p>
       <el-table :data="receiptDetail?.items || []" size="small">
         <el-table-column label="商品" min-width="180">
@@ -666,5 +705,16 @@ onMounted(() => {
 .price-warn {
   color: var(--amber);
   font-weight: 700;
+}
+
+.tax-num {
+  color: var(--amber);
+}
+
+.tax-summary {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 </style>

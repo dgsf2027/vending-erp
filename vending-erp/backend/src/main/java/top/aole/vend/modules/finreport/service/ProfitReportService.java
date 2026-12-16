@@ -141,6 +141,9 @@ public class ProfitReportService {
         BigDecimal lossRow = nz(shrink.getLossAmount()).subtract(shrinkFlow); // shrinkFlow 支出为负净额
         BigDecimal netLoss = lossRow.subtract(nz(shrink.getCompensatedAmount()));
 
+        // ---- 采购税费(3%):按当月有效确认采购入库单逐单 3% 计提,不改商品原单价 ----
+        BigDecimal purchaseTax = nz(queryMapper.purchaseTaxByBookPeriod(period));
+
         // ---- 行装配(顺序=§13.1;amount 一律为对经营利润的带符号贡献) ----
         addRow(resp, "salesIncome", PlLine.SALES_INCOME.getLabel(), revMain, false,
                 "正常单实收 + 退款(负);兑换/线下收入不在此行(兑换走补贴、线下走平台外)");
@@ -148,6 +151,8 @@ public class ProfitReportService {
                 "移动加权成本结转(兑换出货也计成本)"
                         + (noCostCount > 0 ? ";⚠️ " + noCostCount + " 笔无采购史销售未计成本" : ""));
         addRow(resp, "grossProfit", "毛利", gross, true, "毛利 = 实收金额 − 移动加权成本(§13.1 定死)");
+        addRow(resp, "purchaseTax", "采购税费(3%)", purchaseTax.negate(), false,
+                "当月已确认采购入库金额 × 3%(统一税费,不改动商品原进货单价)");
         addRow(resp, "platformFee", PlLine.PLATFORM_FEE.getLabel(), fee, false,
                 "平台这个月吃掉了我多少钱(平台结算单核销时入账)");
         addRow(resp, "miscExpense", PlLine.MISC_EXPENSE.getLabel(), misc, false,
@@ -169,10 +174,10 @@ public class ProfitReportService {
                         : String.format("锁账后补导 %d 笔:收入 %s − 成本 %s(旧月份报表永不重算,由本行承接,P0-2)",
                         adjCount, plain(revAdj), plain(costAdj)));
 
-        BigDecimal operating = gross.add(fee).add(misc).subtract(lossRow).add(costAdjustFlow)
+        BigDecimal operating = gross.subtract(purchaseTax).add(fee).add(misc).subtract(lossRow).add(costAdjustFlow)
                 .add(claimIncome).add(offlineIncome).add(subsidyIncome).add(priorAdjust);
         addRow(resp, "operatingProfit", "经营利润", operating, true,
-                "毛利 − 平台手续费 − 杂费 − 损耗 ± 成本调整 + 其他收入 ± 上期调整(§13.1)");
+                "毛利 − 采购税费(3%) − 平台手续费 − 杂费 − 损耗 ± 成本调整 + 其他收入 ± 上期调整");
         resp.setOperatingProfit(scale2(operating));
 
         // ---- 锁账标记 + lock_diff_note(已核销结算单只提示不改状态) ----

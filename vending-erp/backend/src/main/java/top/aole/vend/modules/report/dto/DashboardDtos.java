@@ -131,6 +131,8 @@ public final class DashboardDtos {
 
         // ---- 采购投入 ----
         private BigDecimal purchaseAmt;
+        private BigDecimal purchaseTaxAmt;
+        private BigDecimal purchaseGrossAmt;
         private BigDecimal purchaseQty;
         private int purchaseDocCount;
 
