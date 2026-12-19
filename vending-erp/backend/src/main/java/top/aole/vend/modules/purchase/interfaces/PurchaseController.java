@@ -4,16 +4,22 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import io.swagger.annotations.Api;
 import io.swagger.annotations.ApiOperation;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import top.aole.vend.common.result.R;
 import top.aole.vend.modules.basedata.interfaces.Operators;
 import top.aole.vend.modules.purchase.dto.PoCreateReq;
 import top.aole.vend.modules.purchase.dto.ReceiptCreateReq;
 import top.aole.vend.modules.purchase.service.PurchaseOrderService;
+import top.aole.vend.modules.purchase.service.PurchaseReceiptExportService;
 import top.aole.vend.modules.purchase.service.PurchaseReceiptService;
 
 import javax.validation.Valid;
+import java.io.UnsupportedEncodingException;
 import java.math.BigDecimal;
+import java.net.URLEncoder;
 import java.time.LocalDate;
 import java.util.HashMap;
 import java.util.List;
@@ -34,6 +40,7 @@ public class PurchaseController {
 
     private final PurchaseOrderService poService;
     private final PurchaseReceiptService receiptService;
+    private final PurchaseReceiptExportService receiptExportService;
 
     // ============================== 订货单 ==============================
 
@@ -165,6 +172,30 @@ public class PurchaseController {
     @GetMapping("/receipts/{docId}")
     public R<Map<String, Object>> receiptDetail(@PathVariable Long docId) {
         return R.ok(receiptService.receiptDetail(docId));
+    }
+
+    @ApiOperation("单张采购入库单导出 xlsx")
+    @GetMapping("/receipts/{docId}/export")
+    public ResponseEntity<byte[]> exportReceipt(@PathVariable Long docId) throws UnsupportedEncodingException {
+        return xlsxResponse(receiptExportService.exportSingle(docId));
+    }
+
+    @ApiOperation("批量导出采购入库单 xlsx（汇总 + 全部商品明细）")
+    @PostMapping("/receipts/export")
+    public ResponseEntity<byte[]> exportReceiptsBatch(@RequestBody(required = false) Map<String, List<Long>> body)
+            throws UnsupportedEncodingException {
+        List<Long> ids = body == null ? null : body.get("ids");
+        return xlsxResponse(receiptExportService.exportBatch(ids));
+    }
+
+    private ResponseEntity<byte[]> xlsxResponse(PurchaseReceiptExportService.ExportFile file)
+            throws UnsupportedEncodingException {
+        String encoded = URLEncoder.encode(file.getFileName(), "UTF-8").replace("+", "%20");
+        return ResponseEntity.ok()
+                .contentType(MediaType.parseMediaType(
+                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename*=UTF-8''" + encoded)
+                .body(file.getBytes());
     }
 
     // ============================== 价格本 / 比价 ==============================

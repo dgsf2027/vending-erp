@@ -437,3 +437,11 @@ export function previewPurchasePhoto(file: File, signal?: AbortSignal): Promise<
 export function purchaseImportTemplate(kind: PurchaseImportKind): Promise<Blob> {
   return request.get(`/v1/purchase/import/${kind}/template`, { responseType: 'blob' })
 }
+
+export function exportReceiptXlsx(docId: number): Promise<Blob> {
+  return request.get(`/v1/purchase/receipts/${docId}/export`, { responseType: 'blob', timeout: 60000 })
+}
+
+export function exportReceiptsBatchXlsx(ids: number[]): Promise<Blob> {
+  return request.post('/v1/purchase/receipts/export', { ids }, { responseType: 'blob', timeout: 60000 })
+}

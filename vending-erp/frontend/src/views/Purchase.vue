@@ -11,7 +11,7 @@ import DocDetailDrawer from '@/components/doc/DocDetailDrawer.vue'
 import { pageSuppliers, type Supplier } from '@/api/basedata'
 import {
   confirmReceipt, createReceipt, getReceipt, listReceipts, priceCheck,
-  updateReceipt, deleteReceiptDraft,
+  updateReceipt, deleteReceiptDraft, exportReceiptXlsx, exportReceiptsBatchXlsx,
   type PriceCheckResult, type ReceiptDetail, type ReceiptListRow,
 } from '@/api/purchase'
 import { calcPurchaseGross, calcPurchaseTax } from '@/utils/tax'
@@ -318,6 +318,9 @@ const receiptDetailVisible = ref(false)
 const receiptDetail = ref<ReceiptDetail | null>(null)
 const showRemovedReceipts = ref(false)
 const deletingReceiptId = ref<number | null>(null)
+const exportingReceiptId = ref<number | null>(null)
+const batchExporting = ref(false)
+const selectedReceiptIds = ref<number[]>([])
 const removedReceiptStatuses = ['已作废', '已红冲']
 const removableReceiptStatuses = ['草稿', '待确认', '已确认', '待结算', '已结算']
 const removedReceiptCount = computed(() => receipts.value.filter(row => removedReceiptStatuses.includes(row.docStatus)).length)
@@ -366,6 +369,58 @@ async function removeReceipt(row: Pick<ReceiptListRow, 'id' | 'docNo' | 'docStat
 
 async function refreshReceipts() {
   receipts.value = await listReceipts()
+  selectedReceiptIds.value = []
+}
+
+function onReceiptSelectionChange(rows: ReceiptListRow[]) {
+  selectedReceiptIds.value = rows.map((r) => r.id)
+}
+
+function triggerBlobDownload(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+async function exportSingleReceipt(row: Pick<ReceiptListRow, 'id' | 'docNo'>) {
+  if (exportingReceiptId.value !== null) return
+  exportingReceiptId.value = row.id
+  try {
+    const blob = await exportReceiptXlsx(row.id)
+    triggerBlobDownload(blob, `采购入库单-${row.docNo}.xlsx`)
+    ElMessage.success(`已导出 ${row.docNo}.xlsx`)
+  } catch {
+    // 错误已由统一请求层提示
+  } finally {
+    exportingReceiptId.value = null
+  }
+}
+
+async function exportBatchReceipts() {
+  if (batchExporting.value) return
+  const targetIds = selectedReceiptIds.value.length > 0
+    ? selectedReceiptIds.value
+    : visibleReceipts.value.map((r) => r.id)
+  if (!targetIds.length) {
+    ElMessage.warning('当前没有可导出的采购入库单')
+    return
+  }
+  batchExporting.value = true
+  try {
+    const blob = await exportReceiptsBatchXlsx(targetIds)
+    const today = new Date().toISOString().slice(0, 10)
+    triggerBlobDownload(blob, `采购入库批量导出-${today}.xlsx`)
+    ElMessage.success(`已批量导出 ${targetIds.length} 张采购入库单（含汇总与商品明细）`)
+  } catch {
+    // 错误已由统一请求层提示
+  } finally {
+    batchExporting.value = false
+  }
 }
 
 async function openReceiptDetail(row: ReceiptListRow) {
@@ -450,9 +505,26 @@ onMounted(() => {
             = 含税总额 <b class="num" style="color: var(--green)">¥{{ activeReceiptTotals.gross.toFixed(2) }}</b>
           </template>
         </span>
-        <el-checkbox v-model="showRemovedReceipts" size="small">显示已删除/撤销（{{ removedReceiptCount }}）</el-checkbox>
+        <div class="receipt-list-right">
+          <el-button
+            size="small"
+            :loading="batchExporting"
+            :disabled="!visibleReceipts.length"
+            @click="exportBatchReceipts"
+          >
+            📥 {{ selectedReceiptIds.length ? `批量导出（已选 ${selectedReceiptIds.length} 张）` : '批量导出' }}
+          </el-button>
+          <el-checkbox v-model="showRemovedReceipts" size="small">显示已删除/撤销（{{ removedReceiptCount }}）</el-checkbox>
+        </div>
       </div>
-      <el-table :data="visibleReceipts" size="small" row-key="id" data-testid="purchase-receipts">
+      <el-table
+        :data="visibleReceipts"
+        size="small"
+        row-key="id"
+        data-testid="purchase-receipts"
+        @selection-change="onReceiptSelectionChange"
+      >
+        <el-table-column type="selection" width="42" />
         <el-table-column label="单号" width="150">
           <template #default="{ row }">
             <a class="num name-link" @click="openDocDrawer(row.id)">{{ row.docNo }} ▸</a>
@@ -485,9 +557,17 @@ onMounted(() => {
             <span v-if="row.diffCount > 0" class="chip c-amber" style="margin-left: 4px">实收差异 {{ row.diffCount }} 行</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="245" fixed="right">
+        <el-table-column label="操作" width="260" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" size="small" @click="openReceiptDetail(row)">详情</el-button>
+            <el-button
+              link
+              type="primary"
+              size="small"
+              :loading="exportingReceiptId === row.id"
+              :disabled="exportingReceiptId !== null && exportingReceiptId !== row.id"
+              @click="exportSingleReceipt(row)"
+            >导出表格</el-button>
             <el-button v-if="row.docStatus === '草稿'" link type="success" size="small" @click="resumeReceive(row)">继续录入</el-button>
             <el-button v-if="['草稿', '待确认'].includes(row.docStatus)" link type="success" size="small" @click="confirmFromList(row)">确认入库</el-button>
             <el-button v-if="removableReceiptStatuses.includes(row.docStatus)" link type="danger" size="small"
@@ -607,6 +687,12 @@ onMounted(() => {
       </p>
       <template #footer>
         <el-button @click="receiptDetailVisible = false">关闭</el-button>
+        <el-button
+          v-if="receiptDetail"
+          plain
+          :loading="exportingReceiptId === receiptDetail.head.id"
+          @click="exportSingleReceipt(receiptDetail.head)"
+        >📥 导出表格</el-button>
         <template v-if="receiptDetail?.head.docStatus === '已确认'">
           <el-button type="warning" plain @click="openCostAdjust">🧮 成本调整(单价错)</el-button>
         </template>
@@ -637,7 +723,14 @@ onMounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  flex-wrap: wrap;
   margin: 4px 0 8px;
+}
+
+.receipt-list-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
 }
 
 .flow-strip {
