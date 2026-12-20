@@ -1,18 +1,21 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElNotification } from 'element-plus'
 import DataFreshnessBar from '@/components/DataFreshnessBar.vue'
 import ScreenshotWidget from '@/components/ScreenshotWidget.vue'
 import TourOverlay from '@/components/TourOverlay.vue'
+import CofixDrawer from '@/components/cofix/CofixDrawer.vue'
+import { useCofixBridge } from '@/lib/cofix'
 import { importsApi, type ImportBatch } from '@/api/imports'
 import { useTour } from '@/composables/useTour'
 import { isOffline, pendingTasks, replayQueue, replaying } from '@/utils/offline-queue'
-import { clearSession } from '@/utils/session'
+import { clearSession, getToken } from '@/utils/session'
 // 2026-08-19 邀请码注册上线:身份来自登录会话
 const sessionName = localStorage.getItem('vend_user_name') || ''
 const sessionRole = localStorage.getItem('vend_user_role') || ''
-function logout() { clearSession(); window.location.href = '/login' }
+const cofix = useCofixBridge()
+function logout() { cofix.teardown(); clearSession(); window.location.href = '/login' }
 
 /**
  * 应用骨架(对照 mockup V15 sidebar):深绿账房侧栏 + 米纸色主区。
@@ -149,9 +152,51 @@ watch(
   () => `${route.fullPath}:${route.meta.public ? 'public' : 'private'}`,
   (current, previous) => {
     if (current !== previous && !route.meta.public) void checkCrawlerImportNotice()
+    const token = getToken()
+    if (!route.meta.public && token) {
+      void cofix.initForSession({
+        token,
+        getActorName: () => localStorage.getItem('vend_user_name') || '',
+        getLocationLabel: () => {
+          const t = String(route.meta.title || '').trim()
+          return t ? `${t} · ${route.path}` : route.path
+        },
+      })
+    } else {
+      cofix.teardown()
+    }
   },
   { immediate: true },
 )
+
+function syncCofixSession() {
+  const token = getToken()
+  if (!route.meta.public && token) {
+    void cofix.initForSession({
+      token,
+      getActorName: () => localStorage.getItem('vend_user_name') || '',
+      getLocationLabel: () => {
+        const t = String(route.meta.title || '').trim()
+        return t ? `${t} · ${route.path}` : route.path
+      },
+    })
+  } else {
+    cofix.teardown()
+  }
+}
+
+function onStorageSync(e: StorageEvent) {
+  if (e.key === null || e.key === 'vend_token') {
+    syncCofixSession()
+  }
+}
+
+window.addEventListener('storage', onStorageSync)
+
+onBeforeUnmount(() => {
+  window.removeEventListener('storage', onStorageSync)
+  cofix.teardown()
+})
 </script>
 
 <template>
@@ -161,6 +206,18 @@ watch(
     <header class="m-topbar">
       <button class="burger" aria-label="菜单" @click="menuOpen = !menuOpen">☰</button>
       <span class="m-title">园区小卖部 · 账房</span>
+      <button
+        v-if="cofix.state.enabled"
+        type="button"
+        class="m-cofix-btn"
+        data-screenshot-ignore="true"
+        data-testid="cofix-mobile-open-mine"
+        aria-label="问题反馈与我的反馈"
+        @click="cofix.openMine()"
+      >
+        💬 反馈
+        <b v-if="cofix.pendingConfirmCount.value > 0" class="m-cofix-dot" data-testid="cofix-mobile-dot" />
+      </button>
     </header>
     <div v-if="menuOpen" class="side-mask" @click="menuOpen = false"></div>
     <aside class="sidebar" :class="{ open: menuOpen }">
@@ -204,8 +261,37 @@ watch(
           </button>
         </template>
       </div>
-      <!-- 全站统一数据新鲜度水印(铁律1):每页顶部,超 3 天灰化 + 建议先导数据 -->
-      <DataFreshnessBar variant="bar" />
+      <!-- 全站统一数据新鲜度水印(铁律1) + 右侧共修反馈入口 -->
+      <div class="top-utility-row">
+        <div class="top-utility-left">
+          <DataFreshnessBar variant="bar" />
+        </div>
+        <div v-if="cofix.state.enabled" class="top-cofix-actions" data-screenshot-ignore="true">
+          <button
+            type="button"
+            class="vend-cofix-btn"
+            data-testid="cofix-open-submit"
+            @click="cofix.openSubmit()"
+          >
+            问题反馈
+          </button>
+          <button
+            type="button"
+            class="vend-cofix-mine"
+            data-testid="cofix-open-mine"
+            @click="cofix.openMine()"
+          >
+            <span>我的反馈</span>
+            <b
+              v-if="cofix.pendingConfirmCount.value > 0"
+              class="vend-cofix-badge"
+              data-testid="cofix-confirm-badge"
+            >
+              {{ cofix.pendingConfirmCount.value }}
+            </b>
+          </button>
+        </div>
+      </div>
       <router-view />
     </main>
 
@@ -215,6 +301,7 @@ watch(
     <button v-if="route.name !== 'guide'" class="help-fab" data-screenshot-ignore="true" title="不懂?点我打开指引" @click="openGuide">?</button>
     <!-- 逐页浮层引导遮罩(带我逛一圈) -->
     <TourOverlay />
+    <CofixDrawer v-if="cofix.state.enabled" />
   </div>
 </template>
 
@@ -477,6 +564,98 @@ body {
   .offline-bar {
     top: 56px; /* 贴在 52px 固定顶栏下面,不被盖住 */
     border-radius: 8px;
+  }
+}
+.top-utility-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.top-utility-left {
+  flex: 1 1 320px;
+  min-width: 0;
+}
+.top-cofix-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  padding-top: 2px;
+}
+.vend-cofix-btn {
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(28, 107, 75, 0.35);
+  background: #ecfdf5;
+  color: #1c6b4b;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.vend-cofix-btn:hover {
+  background: #d1fae5;
+}
+.vend-cofix-mine {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid #d4ddd7;
+  background: #fff;
+  color: #1c3d2f;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.vend-cofix-mine:hover {
+  background: #f1f6f3;
+}
+.vend-cofix-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #b42318;
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1;
+}
+.m-cofix-btn {
+  position: relative;
+  margin-left: auto;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.m-cofix-dot {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: #ef4444;
+  border: 1.5px solid var(--green-deep);
+}
+@media (max-width: 768px) {
+  .top-cofix-actions {
+    display: none;
   }
 }
 .who { font-size: 12px; opacity: .8; margin-top: 6px; }

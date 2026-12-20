@@ -31,6 +31,8 @@ import java.util.Enumeration;
 @RequiredArgsConstructor
 public class AuthGateFilter extends OncePerRequestFilter {
 
+    public static final String AUTH_CLAIMS_ATTR = "vend.auth.claims";
+
     private final AuthTokenService tokenService;
 
     @Value("${vend.auth.placeholder-headers-enabled:false}")
@@ -52,6 +54,7 @@ public class AuthGateFilter extends OncePerRequestFilter {
         String auth = request.getHeader("Authorization");
         AuthTokenService.Claims c = auth != null && auth.regionMatches(true, 0, "Bearer ", 0, 7) ? tokenService.verify(auth.substring(7).trim()) : null;
         if (c != null) {
+            request.setAttribute(AUTH_CLAIMS_ATTR, c);
             chain.doFilter(new IdentityRequest(request, c.name, c.role), response);
             return;
         }

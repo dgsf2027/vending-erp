@@ -1,0 +1,24 @@
+{
+  "projectKey": "vend",
+  "stack": "java-maven-vue",
+  "releaseAdapter": "manual-pr",
+  "maxChangedFiles": 10,
+  "maxDiffLines": 400,
+  "forbiddenPaths": [
+    "^vending-erp/backend/src/main/resources/db/migration/",
+    "^vending-erp/backend/src/main/resources/application.*\\.ya?ml$",
+    "^vending-erp/deploy/",
+    "^vending-erp/backend/src/main/java/top/aole/vend/common/auth/",
+    "^vending-erp/backend/src/main/java/top/aole/vend/modules/sso/",
+    "^vending-erp/backend/pom\\.xml$",
+    "pnpm-lock\\.yaml$"
+  ],
+  "testCommands": [
+    ["mvn", "-f", "vending-erp/backend/pom.xml", "-q", "test-compile"],
+    ["pnpm", "--dir", "vending-erp/frontend", "run", "typecheck"]
+  ],
+  "projectRoutes": [
+    { "id": "health", "path": "/api/v1/health", "kind": "api" },
+    { "id": "home", "path": "/", "kind": "web" }
+  ]
+}

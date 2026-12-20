@@ -2,6 +2,8 @@ server:
   port: 8081
   servlet:
     context-path: /api
+  undertow:
+    max-http-post-size: 25MB
 
 spring:
   application:
@@ -84,3 +86,12 @@ vend:
     secret: ${VEND_AUTH_SECRET:vend-dev-secret-change-me}     # 生产必须配 VEND_AUTH_SECRET
     token-ttl-seconds: 2592000
     placeholder-headers-enabled: ${VEND_PLACEHOLDER_HEADERS:false}
+
+# 共修指挥台同源 HMAC 桥接（bug.vvaix.com · 默认关闭，开启须与 A 机 cofix.env 配对独立密钥）
+cofix:
+  bridge:
+    enabled: ${COFIX_BRIDGE_ENABLED:false}
+    base-url: ${COFIX_BRIDGE_BASE_URL:https://bug.vvaix.com}
+    secret: ${COFIX_BRIDGE_SECRET:}
+    timeout-ms: ${COFIX_BRIDGE_TIMEOUT_MS:8000}
+    public-base-url: ${COFIX_PUBLIC_BASE_URL:https://bug.vvaix.com}
