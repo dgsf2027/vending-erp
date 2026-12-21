@@ -37,17 +37,46 @@ export interface Product {
 export interface ProductLinkPreview {
   source: Product; target: Product; salesCount: number; aliasCount: number
   requestedSourceId: number; requestedTargetId: number; directionReason: string
+  mergeHistory?: boolean; hasHistoryData?: boolean
+  docItemCount?: number; ledgerCount?: number; machineSnapshotCount?: number
+  poItemCount?: number; prekitCount?: number; slotCount?: number
+  priceLogCount?: number; childCount?: number
   salesQty: number | string; salesAmount: number | string; salesNames: string[]
-  blockers: string[]; autoClean: string[]; executable: boolean; token: string
+  blockers: string[]; autoClean: string[]; historyItems?: string[]
+  executable: boolean; token: string
 }
 export function productLinkCandidates(id: number): Promise<Product[]> {
   return request.get(`/v1/basedata/products/${id}/link/candidates`)
 }
-export function previewProductLink(id: number, targetId: number): Promise<ProductLinkPreview> {
-  return request.get(`/v1/basedata/products/${id}/link/preview`, { params: { targetId } })
+export function previewProductLink(
+  id: number,
+  targetId: number,
+  opts?: { mergeHistory?: boolean; keepId?: number | null },
+): Promise<ProductLinkPreview> {
+  return request.get(`/v1/basedata/products/${id}/link/preview`, {
+    params: {
+      targetId,
+      mergeHistory: opts?.mergeHistory ?? false,
+      keepId: opts?.keepId ?? undefined,
+    },
+  })
 }
-export function linkExistingProduct(id: number, targetId: number, token: string): Promise<void> {
-  return request.post(`/v1/basedata/products/${id}/link`, { targetId, token }, opHeaders())
+export function linkExistingProduct(
+  id: number,
+  targetId: number,
+  token: string,
+  opts?: { mergeHistory?: boolean; keepId?: number | null },
+): Promise<void> {
+  return request.post(
+    `/v1/basedata/products/${id}/link`,
+    {
+      targetId,
+      token,
+      mergeHistory: opts?.mergeHistory ?? false,
+      keepId: opts?.keepId ?? undefined,
+    },
+    opHeaders(),
+  )
 }
 
 export interface SkuAlias {

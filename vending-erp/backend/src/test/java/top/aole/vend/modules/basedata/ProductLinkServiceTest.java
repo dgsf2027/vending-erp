@@ -30,7 +30,7 @@ class ProductLinkServiceTest {
         db.execute("CREATE TABLE yc_vend_sku_alias(id bigint AUTO_INCREMENT PRIMARY KEY,tenant_id varchar DEFAULT '000000',product_id bigint,alias_code varchar,alias_barcode varchar DEFAULT '',alias_name varchar,is_deleted int DEFAULT 0)");
         db.execute("CREATE TABLE yc_vend_sale_record(id bigint AUTO_INCREMENT PRIMARY KEY,tenant_id varchar DEFAULT '000000',product_id bigint,alias_name_raw varchar,qty decimal,amount_received decimal(18,2),settlement_id bigint,biz_period varchar,book_period varchar,is_deleted int DEFAULT 0)");
         db.execute("CREATE TABLE yc_vend_period_lock(id bigint AUTO_INCREMENT PRIMARY KEY,tenant_id varchar DEFAULT '000000',period varchar,is_deleted int DEFAULT 0)");
-        for(String t:new String[]{"doc_item","stock_ledger","machine_stock_snapshot","purchase_order_item","stocktake_item","prekit_ticket_item","replenish_plan","replenish_config","slot"})
+        for(String t:new String[]{"doc_item","stock_ledger","machine_stock_snapshot","purchase_order_item","stocktake_item","prekit_ticket_item","replenish_plan","replenish_config","slot","price_log"})
             db.execute("CREATE TABLE yc_vend_"+t+"(id bigint AUTO_INCREMENT PRIMARY KEY,tenant_id varchar DEFAULT '000000',product_id bigint,is_deleted int DEFAULT 0)");
                 db.execute("CREATE TABLE yc_vend_stocktake(id bigint AUTO_INCREMENT PRIMARY KEY,tenant_id varchar DEFAULT '000000',st_no varchar,st_status varchar,is_deleted int DEFAULT 0)");
         for(String col:new String[]{"stocktake_id bigint","slot_no varchar","book_qty decimal(18,3)","actual_qty decimal(18,3)","diff_qty decimal(18,3)","diff_amount decimal(18,2)"})
@@ -133,5 +133,37 @@ db.execute("CREATE TABLE test_lock(id int PRIMARY KEY)");db.update("INSERT INTO 
         db.update("INSERT INTO yc_vend_replenish_plan(product_id,plan_status) VALUES(26,'已采纳')");
         assertFalse(service.preview(26L,1L).isExecutable());
         untouched();
+    }
+
+    @Test void mergeHistoryAllowsExplicitKeepIdFlattensChildrenAndRecomputesBalances(){
+        db.execute("ALTER TABLE yc_vend_stock_ledger ADD COLUMN location_type varchar DEFAULT '仓库'");
+        db.execute("ALTER TABLE yc_vend_stock_ledger ADD COLUMN machine_id bigint");
+        db.execute("ALTER TABLE yc_vend_stock_ledger ADD COLUMN change_qty decimal(18,3) DEFAULT 0");
+        db.execute("ALTER TABLE yc_vend_stock_ledger ADD COLUMN balance_qty decimal(18,3) DEFAULT 0");
+        db.execute("ALTER TABLE yc_vend_stock_ledger ADD COLUMN biz_time timestamp DEFAULT CURRENT_TIMESTAMP");
+
+        db.update("INSERT INTO yc_vend_product(id,sku_code,product_name,unit,box_spec,product_status,shared_stock) VALUES(2,'SP000023','达利园青梅绿茶500ml','瓶',15,'在售',false)");
+        db.update("INSERT INTO yc_vend_product(id,sku_code,product_name,unit,box_spec,product_status,stock_owner_id) VALUES(3,'YQ000099','达利园青梅绿茶500ml子味','瓶',15,'停售',1)");
+        db.update("UPDATE yc_vend_product SET shared_stock=true WHERE id=1");
+        db.update("INSERT INTO yc_vend_doc_item(product_id) VALUES(1),(2)");
+        db.update("INSERT INTO yc_vend_stock_ledger(product_id,location_type,change_qty,balance_qty,biz_time) VALUES(1,'仓库',10,10,TIMESTAMP '2026-10-01 10:00:00'),(2,'仓库',25,25,TIMESTAMP '2026-10-02 10:00:00')");
+
+        // 默认模式仍拦下
+        assertFalse(service.preview(1L,2L).isExecutable());
+        // 开启有账合并并显式保留 SP000023(id=2)
+        ProductLinkService.Preview p=service.preview(1L,2L,true,2L);
+        assertTrue(p.isExecutable(),p.getBlockers().toString());
+        assertEquals(2L,p.getTarget().getId());
+        assertEquals(1L,p.getSource().getId());
+        assertEquals(1,p.getChildCount());
+        assertEquals(1,p.getDocItemCount());
+        assertEquals(1,p.getLedgerCount());
+
+        service.link(1L,2L,p.getToken(),"老板",true,2L);
+        assertEquals(2L,db.queryForObject("SELECT stock_owner_id FROM yc_vend_product WHERE id=1",Long.class));
+        assertEquals(2L,db.queryForObject("SELECT stock_owner_id FROM yc_vend_product WHERE id=3",Long.class));
+        assertEquals(2,db.queryForObject("SELECT COUNT(*) FROM yc_vend_doc_item WHERE product_id=2",Integer.class));
+        assertEquals(0,new BigDecimal("35").compareTo(db.queryForObject(
+            "SELECT balance_qty FROM yc_vend_stock_ledger WHERE product_id=2 ORDER BY biz_time DESC,id DESC LIMIT 1",BigDecimal.class)));
     }
 }
