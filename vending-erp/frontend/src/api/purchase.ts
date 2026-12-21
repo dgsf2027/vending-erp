@@ -445,3 +445,21 @@ export function exportReceiptXlsx(docId: number): Promise<Blob> {
 export function exportReceiptsBatchXlsx(ids: number[]): Promise<Blob> {
   return request.post('/v1/purchase/receipts/export', { ids }, { responseType: 'blob', timeout: 60000 })
 }
+
+export interface ReceiptRestoreResult {
+  docId: number
+  docNo: string
+  fromStatus: string
+  toStatus: string
+  removedRedDocs: string[]
+  adjustedProducts: number
+  settleNote: string
+  totalQty: number | string
+  totalAmount: number | string
+  taxAmount: number | string
+  taxIncludedAmount: number | string
+}
+
+export function restoreReceipt(docId: number): Promise<ReceiptRestoreResult> {
+  return request.post(`/v1/purchase/receipts/${docId}/restore`, null, opHeaders())
+}

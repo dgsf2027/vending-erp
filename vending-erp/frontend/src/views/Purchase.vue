@@ -12,6 +12,7 @@ import { pageSuppliers, type Supplier } from '@/api/basedata'
 import {
   confirmReceipt, createReceipt, getReceipt, listReceipts, priceCheck,
   updateReceipt, deleteReceiptDraft, exportReceiptXlsx, exportReceiptsBatchXlsx,
+  restoreReceipt,
   type PriceCheckResult, type ReceiptDetail, type ReceiptListRow,
 } from '@/api/purchase'
 import { calcPurchaseGross, calcPurchaseTax } from '@/utils/tax'
@@ -318,6 +319,7 @@ const receiptDetailVisible = ref(false)
 const receiptDetail = ref<ReceiptDetail | null>(null)
 const showRemovedReceipts = ref(false)
 const deletingReceiptId = ref<number | null>(null)
+const restoringReceiptId = ref<number | null>(null)
 const exportingReceiptId = ref<number | null>(null)
 const batchExporting = ref(false)
 const selectedReceiptIds = ref<number[]>([])
@@ -398,6 +400,55 @@ async function exportSingleReceipt(row: Pick<ReceiptListRow, 'id' | 'docNo'>) {
     // 错误已由统一请求层提示
   } finally {
     exportingReceiptId.value = null
+  }
+}
+
+function findConfirmedDuplicates(target: Pick<ReceiptListRow, 'id' | 'bizDate' | 'supplierId' | 'totalQty' | 'totalAmount'>) {
+  return receipts.value.filter((row) =>
+    row.id !== target.id
+    && confirmedReceiptStatuses.includes(row.docStatus)
+    && row.bizDate === target.bizDate
+    && (row.supplierId ?? null) === (target.supplierId ?? null)
+    && Number(row.totalQty || 0) === Number(target.totalQty || 0)
+    && Number(Number(row.totalAmount || 0).toFixed(2)) === Number(Number(target.totalAmount || 0).toFixed(2)),
+  )
+}
+
+async function restoreRemovedReceipt(row: Pick<ReceiptListRow, 'id' | 'docNo' | 'docStatus' | 'bizDate' | 'supplierId' | 'totalQty' | 'totalAmount'>) {
+  if (restoringReceiptId.value !== null || !removedReceiptStatuses.includes(row.docStatus)) return
+  const tax = calcPurchaseTax(row.totalAmount)
+  const gross = calcPurchaseGross(row.totalAmount)
+  const dups = findConfirmedDuplicates(row)
+  const actionDesc = row.docStatus === '已红冲'
+    ? '将自动撤销对应的红冲单，把本单恢复为「已确认」并恢复应付结算单，同时重算受影响商品的库存流水结存与加权成本（消除跨月负入库）。'
+    : '将把本单恢复为「已确认」，自动过账库存、生成应付结算单并重算加权成本。'
+  const dupWarn = dups.length
+    ? `\n\n⚠️ 注意：当前已存在同日期、同数量、同金额的已确认单据（${dups.map((d) => d.docNo).join('、')}），请确认不是重复恢复！`
+    : ''
+  try {
+    await ElMessageBox.confirm(
+      `确认恢复 ${row.docNo}（${row.bizDate}，数量 ${Number(row.totalQty || 0)}，货款 ¥${Number(row.totalAmount || 0).toFixed(2)}，税费 ¥${tax.toFixed(2)}，含税 ¥${gross.toFixed(2)}）？\n\n${actionDesc}${dupWarn}`,
+      '恢复入库并自动调整库存',
+      {
+        type: dups.length ? 'warning' : 'info',
+        confirmButtonText: dups.length ? '确认仍要恢复' : '确认恢复并调整库存',
+        cancelButtonText: '取消',
+      },
+    )
+  } catch {
+    return
+  }
+  restoringReceiptId.value = row.id
+  try {
+    const res = await restoreReceipt(row.id)
+    if (receiptDetail.value?.head.id === row.id) receiptDetailVisible.value = false
+    const redPart = res.removedRedDocs?.length ? `已撤销红冲单 ${res.removedRedDocs.join('、')}，` : ''
+    ElMessage.success(`已恢复 ${res.docNo}：${redPart}自动重算 ${res.adjustedProducts} 个商品库存与加权成本`)
+    await refreshReceipts()
+  } catch {
+    // 错误已由统一请求层提示
+  } finally {
+    restoringReceiptId.value = null
   }
 }
 
@@ -557,7 +608,7 @@ onMounted(() => {
             <span v-if="row.diffCount > 0" class="chip c-amber" style="margin-left: 4px">实收差异 {{ row.diffCount }} 行</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="260" fixed="right">
+        <el-table-column label="操作" width="290" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" size="small" @click="openReceiptDetail(row)">详情</el-button>
             <el-button
@@ -570,6 +621,15 @@ onMounted(() => {
             >导出表格</el-button>
             <el-button v-if="row.docStatus === '草稿'" link type="success" size="small" @click="resumeReceive(row)">继续录入</el-button>
             <el-button v-if="['草稿', '待确认'].includes(row.docStatus)" link type="success" size="small" @click="confirmFromList(row)">确认入库</el-button>
+            <el-button
+              v-if="removedReceiptStatuses.includes(row.docStatus)"
+              link
+              type="success"
+              size="small"
+              :loading="restoringReceiptId === row.id"
+              :disabled="restoringReceiptId !== null && restoringReceiptId !== row.id"
+              @click="restoreRemovedReceipt(row)"
+            >恢复入库</el-button>
             <el-button v-if="removableReceiptStatuses.includes(row.docStatus)" link type="danger" size="small"
               :loading="deletingReceiptId === row.id" :disabled="deletingReceiptId !== null && deletingReceiptId !== row.id"
               @click="removeReceipt(row)">删除</el-button>
@@ -696,6 +756,13 @@ onMounted(() => {
         <template v-if="receiptDetail?.head.docStatus === '已确认'">
           <el-button type="warning" plain @click="openCostAdjust">🧮 成本调整(单价错)</el-button>
         </template>
+        <el-button
+          v-if="receiptDetail && removedReceiptStatuses.includes(receiptDetail.head.docStatus)"
+          type="success"
+          plain
+          :loading="restoringReceiptId === receiptDetail.head.id"
+          @click="restoreRemovedReceipt({ ...receiptDetail.head, totalQty: receiptDetail.head.totalQty || 0, totalAmount: receiptDetail.head.totalAmount || 0 })"
+        >↩ 恢复入库并调整库存</el-button>
         <el-button v-if="receiptDetail && removableReceiptStatuses.includes(receiptDetail.head.docStatus)" type="danger" plain
           :loading="deletingReceiptId === receiptDetail.head.id"
           @click="removeReceipt({ ...receiptDetail.head, totalAmount: receiptDetail.head.totalAmount || 0 })">删除</el-button>

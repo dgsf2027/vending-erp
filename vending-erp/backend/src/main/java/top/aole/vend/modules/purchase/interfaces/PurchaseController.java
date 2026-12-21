@@ -14,7 +14,9 @@ import top.aole.vend.modules.purchase.dto.PoCreateReq;
 import top.aole.vend.modules.purchase.dto.ReceiptCreateReq;
 import top.aole.vend.modules.purchase.service.PurchaseOrderService;
 import top.aole.vend.modules.purchase.service.PurchaseReceiptExportService;
+import top.aole.vend.modules.purchase.service.PurchaseReceiptRestoreService;
 import top.aole.vend.modules.purchase.service.PurchaseReceiptService;
+import top.aole.vend.modules.report.service.ReportService;
 
 import javax.validation.Valid;
 import java.io.UnsupportedEncodingException;
@@ -41,6 +43,8 @@ public class PurchaseController {
     private final PurchaseOrderService poService;
     private final PurchaseReceiptService receiptService;
     private final PurchaseReceiptExportService receiptExportService;
+    private final PurchaseReceiptRestoreService receiptRestoreService;
+    private final ReportService reportService;
 
     // ============================== 订货单 ==============================
 
@@ -172,6 +176,17 @@ public class PurchaseController {
     @GetMapping("/receipts/{docId}")
     public R<Map<String, Object>> receiptDetail(@PathVariable Long docId) {
         return R.ok(receiptService.receiptDetail(docId));
+    }
+
+    @ApiOperation("恢复已红冲/已作废的采购入库单，并自动重算库存流水结存与加权成本")
+    @PostMapping("/receipts/{docId}/restore")
+    public R<PurchaseReceiptRestoreService.RestoreResult> restoreReceipt(
+            @PathVariable Long docId,
+            @RequestHeader(value = Operators.HEADER, required = false) String userName) {
+        String operator = Operators.resolve(userName);
+        PurchaseReceiptRestoreService.RestoreResult result = receiptRestoreService.restore(docId, UID, operator);
+        reportService.recalc(operator);
+        return R.ok(result);
     }
 
     @ApiOperation("单张采购入库单导出 xlsx")
