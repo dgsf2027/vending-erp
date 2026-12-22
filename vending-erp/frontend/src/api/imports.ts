@@ -126,6 +126,14 @@ export interface AutoCreatedProduct {
   productId: number
   skuCode: string
   productName: string
+  alreadyCreated?: boolean
+  hasBoxSpec?: boolean
+  hasRefCost?: boolean
+  hasRefPrice?: boolean
+  boxSpec?: number | string | null
+  refCost?: number | string | null
+  refPrice?: number | string | null
+  configured?: boolean
 }
 
 export interface ImportBatch {

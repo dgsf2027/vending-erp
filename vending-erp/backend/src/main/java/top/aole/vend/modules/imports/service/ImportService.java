@@ -1213,6 +1213,17 @@ public class ImportService {
                     keep.set("productId", live.getId());
                     keep.set("skuCode", live.getSkuCode());
                     keep.set("productName", live.getProductName());
+                    boolean hasBoxSpec = live.getBoxSpec() != null && live.getBoxSpec().signum() > 0;
+                    boolean hasRefCost = live.getRefCost() != null && live.getRefCost().signum() > 0;
+                    boolean hasRefPrice = live.getRefPrice() != null && live.getRefPrice().signum() > 0;
+                    keep.set("alreadyCreated", true);
+                    keep.set("hasBoxSpec", hasBoxSpec);
+                    keep.set("hasRefCost", hasRefCost);
+                    keep.set("hasRefPrice", hasRefPrice);
+                    keep.set("boxSpec", hasBoxSpec ? live.getBoxSpec() : null);
+                    keep.set("refCost", hasRefCost ? live.getRefCost() : null);
+                    keep.set("refPrice", hasRefPrice ? live.getRefPrice() : null);
+                    keep.set("configured", hasBoxSpec && hasRefCost);
                     filtered.add(keep);
                 }
                 obj.set("autoCreatedProducts", filtered);

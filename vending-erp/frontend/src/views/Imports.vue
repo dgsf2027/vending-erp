@@ -556,16 +556,43 @@ function showNewProducts(products: import('@/api/imports').AutoCreatedProduct[])
   newProducts.value = products
   newProductsVisible.value = true
 }
+function newProductStatusText(p: import('@/api/imports').AutoCreatedProduct): string {
+  const missing: string[] = []
+  if (!p.hasBoxSpec) missing.push('箱规')
+  if (!p.hasRefCost) missing.push('进货价')
+  if (!missing.length) return '资料齐全'
+  return `待补${missing.join('/')}`
+}
+function batchAllConfigured(batch: ImportBatch): boolean {
+  const list = batchNewProducts(batch)
+  return list.length > 0 && list.every((p) => p.configured)
+}
 </script>
 
 <template>
   <div class="ledger-page">
-    <el-dialog v-model="newProductsVisible" title="本批新增商品与编码" width="min(760px, 94vw)">
-      <p>这些商品已自动建档，后续销售会沿用该编码。箱规和进货成本可到商品档案补充。</p>
+    <el-dialog v-model="newProductsVisible" title="本批新增商品与编码" width="min(780px, 94vw)">
+      <p>以下商品已在后台<b>自动建档（已新增）</b>，后续导入会直接沿用原编码。</p>
       <el-table :data="newProducts" max-height="440" size="small" border>
-        <el-table-column prop="skuCode" label="商品编码" width="150" />
-        <el-table-column prop="productName" label="商品名称" min-width="260" />
-        <el-table-column label="资料" width="150"><template #default>箱规 / 成本待补充</template></el-table-column>
+        <el-table-column prop="skuCode" label="商品编码" width="130" />
+        <el-table-column prop="productName" label="商品名称" min-width="230" />
+        <el-table-column label="后台状态" width="105" align="center">
+          <template #default>
+            <el-tag type="success" size="small" effect="light">✓ 已新增</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="档案资料" min-width="190">
+          <template #default="{ row }">
+            <div class="mini" style="line-height: 1.6">
+              <el-tag :type="row.configured ? 'success' : 'warning'" size="small" effect="plain">
+                {{ newProductStatusText(row) }}
+              </el-tag>
+              <span v-if="row.hasBoxSpec" style="margin-left: 6px">箱规 {{ Number(row.boxSpec) }}</span>
+              <span v-if="row.hasRefCost" style="margin-left: 6px">成本 ¥{{ Number(row.refCost).toFixed(2) }}</span>
+              <span v-if="row.hasRefPrice" style="margin-left: 6px">售价 ¥{{ Number(row.refPrice).toFixed(2) }}</span>
+            </div>
+          </template>
+        </el-table-column>
       </el-table>
       <template #footer><el-button @click="newProductsVisible = false">关闭</el-button><el-button type="primary" @click="newProductsVisible = false; router.push('/import/products')">查看商品档案</el-button></template>
     </el-dialog>
@@ -732,10 +759,23 @@ function showNewProducts(products: import('@/api/imports').AutoCreatedProduct[])
           </template>
         </el-table-column>
         <el-table-column prop="periodRange" label="数据区间" width="130" />
-        <el-table-column label="新增商品" width="110">
+        <el-table-column label="新增商品" width="145">
           <template #default="{ row }">
-            <el-button v-if="batchNewProducts(row).length" link type="primary" :aria-label="'查看新增商品：' + row.batchNo" @click="showNewProducts(batchNewProducts(row))">
-              {{ batchNewProducts(row).length }} 个 · 编码
+            <el-button
+              v-if="batchNewProducts(row).length"
+              link
+              :aria-label="'查看新增商品：' + row.batchNo"
+              @click="showNewProducts(batchNewProducts(row))"
+              style="padding: 0"
+            >
+              <el-tag
+                :type="batchAllConfigured(row) ? 'success' : 'success'"
+                :effect="batchAllConfigured(row) ? 'light' : 'plain'"
+                size="small"
+                style="cursor: pointer"
+              >
+                ✓ 已新增 {{ batchNewProducts(row).length }} 个
+              </el-tag>
             </el-button>
             <span v-else>—</span>
           </template>
