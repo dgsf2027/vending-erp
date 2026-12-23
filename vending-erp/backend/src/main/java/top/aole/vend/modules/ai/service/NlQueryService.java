@@ -47,7 +47,7 @@ public class NlQueryService {
             "\\b(insert|update|delete|drop|alter|create|truncate|replace|grant|revoke|call|merge|into|outfile|dumpfile|load_file"
                     + "|union|intersect|except|join|straight_join|lateral|table|values|sleep|benchmark|get_lock|release_lock"
                     + "|extractvalue|updatexml|handler|information_schema|performance_schema|mysql|sys"
-                    + "|show|describe|explain|with|offset|database|schema|current_user|session_user|system_user|user|version)\\b",
+                    + "|show|describe|explain|with|offset|database|schema|current_user|session_user|system_user|user|version|current_role|roles_graphml|connection_id|release_all_locks)\\b",
             SQL_FLAGS);
     private static final Pattern SELECT_START = Pattern.compile("^select\\s+", SQL_FLAGS);
     private static final Pattern SELECT_KW = Pattern.compile("\\bselect\\b", SQL_FLAGS);

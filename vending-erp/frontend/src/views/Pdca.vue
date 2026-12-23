@@ -159,6 +159,7 @@ const selectedMetric = computed(() => metrics.value.find((m) => m.key === form.m
 
 function openCreate() {
   draftSeq++
+  nlDrafting.value = false
   measureTouched.value = false
   editingId.value = null
   Object.assign(form, {
@@ -181,6 +182,7 @@ function openCreate() {
 }
 function openEdit(row: ItemRow) {
   draftSeq++
+  nlDrafting.value = false
   measureTouched.value = false
   editingId.value = row.id
   Object.assign(form, {
@@ -237,11 +239,11 @@ const nlDrafting = ref(false)
 const measureTouched = ref(false)
 let draftSeq = 0
 async function runNlPdcaDraft() {
-  const seq = ++draftSeq
   if (!nlDraftText.value.trim()) {
     ElMessage.warning('请输入要改进的问题，如“2号机老吞货，两周内损耗压到30元以下”')
     return
   }
+  const seq = ++draftSeq
   nlDrafting.value = true
   try {
     const res = await aiApi.pdcaDraft({
@@ -263,7 +265,7 @@ async function runNlPdcaDraft() {
     measureTouched.value = false
     ElMessage.success('AI 已起草改进措施与验证指标，请核对目标值后保存')
   } catch (e: unknown) {
-    if (seq === draftSeq) {
+    if (seq === draftSeq && dialogVisible.value) {
       ElMessage.error((e as Error)?.message || 'AI 起草失败，可手动填写改进措施')
     }
   } finally {
@@ -300,6 +302,7 @@ async function draftFromScene(s: BoardScene) {
     llmCallId: null,
   })
   metricPreview.value = null
+  nlDrafting.value = false
   measureTouched.value = false
   const seq = ++draftSeq
   dialogVisible.value = true
