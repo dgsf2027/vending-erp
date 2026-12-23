@@ -7,6 +7,7 @@ import org.springframework.web.bind.annotation.*;
 import top.aole.vend.common.result.R;
 import top.aole.vend.modules.basedata.interfaces.Operators;
 import top.aole.vend.modules.stocktake.dto.StocktakeDtos;
+import top.aole.vend.modules.stocktake.service.StocktakeAiAssistService;
 import top.aole.vend.modules.stocktake.service.StocktakeService;
 
 import javax.validation.Valid;
@@ -25,6 +26,7 @@ public class StocktakeController {
     private static final Long UID = 0L;
 
     private final StocktakeService stocktakeService;
+    private final StocktakeAiAssistService aiAssistService;
 
     @ApiOperation("新建盘点单:选范围(仓库/机器)→ 系统快照账面数存 book_qty")
     @PostMapping
@@ -86,5 +88,29 @@ public class StocktakeController {
     @GetMapping("/loss-stats")
     public R<List<StocktakeDtos.LossStatRow>> lossStats(@RequestParam(defaultValue = "6") int months) {
         return R.ok(stocktakeService.lossStats(months));
+    }
+
+    @lombok.Data
+    public static class ParseDiffReq {
+        private String rawText;
+    }
+
+    @ApiOperation("P1-3 手机端一句话报差异速录解析(0ms规则,只读草稿不改库)")
+    @PostMapping("/{id}/ai-parse-diff")
+    public R<java.util.Map<String, Object>> parseDiff(@PathVariable Long id, @RequestBody ParseDiffReq req) {
+        return R.ok(aiAssistService.parseDiffText(id, req == null ? null : req.getRawText()));
+    }
+
+    @ApiOperation("P1-3 五步向导 AI 辅助归因推荐(同源 precheck 证据,不绕过 >¥50 老板确认)")
+    @GetMapping("/{id}/ai-attribution")
+    public R<java.util.Map<String, Object>> aiAttribution(@PathVariable Long id,
+                                                          @RequestParam(defaultValue = "false") boolean force) {
+        return R.ok(aiAssistService.attribution(id, force));
+    }
+
+    @ApiOperation("P1-3 损耗趋势解读 + 过期报损反哺补货参数只读预览")
+    @GetMapping("/loss-feedback")
+    public R<java.util.Map<String, Object>> lossFeedback(@RequestParam(defaultValue = "false") boolean force) {
+        return R.ok(aiAssistService.lossFeedback(force));
     }
 }

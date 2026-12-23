@@ -64,6 +64,7 @@ public class PdcaDtos {
         private String sourceRefType;
         private Long sourceRefId;
         private Boolean aiDraft;
+        private Long llmCallId;
         private String createTime;
         /** 到期红标:进行中且验证日 <= 今天 */
         private boolean due;

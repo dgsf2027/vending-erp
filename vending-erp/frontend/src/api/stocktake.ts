@@ -143,3 +143,66 @@ export function cancelStocktake(id: number): Promise<void> {
 export function getLossStats(months = 6): Promise<LossStatRow[]> {
   return request.get('/v1/stocktake/loss-stats', { params: { months } })
 }
+
+
+export interface ParsedDiffRow {
+  productId: number
+  productName: string
+  slotNo?: string | null
+  bookQty: number
+  suggestedActual: number
+  suggestedReason: string
+  clause: string
+}
+
+export interface AttributionRec {
+  productId: number
+  productName: string
+  diffQty: number
+  diffAmount: number
+  over50BossHardStop: boolean
+  suggestedReason: string
+  recommendOfflineExempt: boolean
+  recommendClaim: boolean
+  confidence: number
+  evidence: string
+}
+
+export interface StocktakeAttributionResp {
+  stocktakeId: number
+  summary: string
+  bigDiffCount: number
+  recommendations: AttributionRec[]
+  llmCallId?: number | null
+  model?: string | null
+}
+
+export interface LossFeedbackResp {
+  insight: import('./ai').InsightResp
+  paramHints: Array<{
+    productId: number
+    productName: string
+    expiredQty: number
+    expiredAmt: number
+    currentMinDisplay: number
+    suggestedMinDisplay: number
+    note: string
+  }>
+}
+
+export function parseStocktakeDiff(id: number, rawText: string): Promise<{
+  stocktakeId: number
+  parsed: ParsedDiffRow[]
+  unmatched: string[]
+  sourceMode: string
+}> {
+  return request.post(`/v1/stocktake/${id}/ai-parse-diff`, { rawText })
+}
+
+export function getStocktakeAttribution(id: number, force = false): Promise<StocktakeAttributionResp> {
+  return request.get(`/v1/stocktake/${id}/ai-attribution`, { params: { force } })
+}
+
+export function getStocktakeLossFeedback(force = false): Promise<LossFeedbackResp> {
+  return request.get('/v1/stocktake/loss-feedback', { params: { force } })
+}

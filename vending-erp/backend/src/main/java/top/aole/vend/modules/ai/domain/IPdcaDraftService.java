@@ -63,6 +63,8 @@ public interface IPdcaDraftService {
         private boolean cacheHit;
         /** 生效模型名(mock 时为 mock(...)) */
         private String model;
+        private String suggestedMetricKey;
+        private String suggestedScene;
     }
 
     /** 验证指标:名字 + 目标值 + 口径说明 */

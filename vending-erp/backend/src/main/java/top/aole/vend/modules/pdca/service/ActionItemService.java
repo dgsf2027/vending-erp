@@ -378,6 +378,7 @@ public class ActionItemService {
         row.setSourceRefType(item.getSourceRefType());
         row.setSourceRefId(item.getSourceRefId());
         row.setAiDraft(item.getAiDraft());
+        row.setLlmCallId(item.getLlmCallId());
         row.setCreateTime(item.getCreateTime() == null ? null
                 : item.getCreateTime().format(DateTimeFormatter.ofPattern("yyyy-MM-dd")));
         boolean open = ActionItem.ST_OPEN.equals(item.getItemStatus())
