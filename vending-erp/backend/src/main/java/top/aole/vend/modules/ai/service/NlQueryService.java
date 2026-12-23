@@ -44,18 +44,21 @@ public class NlQueryService {
     private static final int MAX_LIMIT = 200;
     private static final Pattern FORBIDDEN = Pattern.compile(
             "\\b(insert|update|delete|drop|alter|create|truncate|replace|grant|revoke|call|merge|into|outfile|dumpfile|load_file"
-                    + "|union|intersect|except|straight_join|sleep|benchmark|extractvalue|updatexml|handler"
+                    + "|union|intersect|except|join|straight_join|lateral|sleep|benchmark|extractvalue|updatexml|handler"
                     + "|information_schema|performance_schema|mysql|sys|show|describe|explain|with|offset)\\b",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern SELECT_KW = Pattern.compile("\\bselect\\b", Pattern.CASE_INSENSITIVE);
+    private static final Pattern FROM_KW = Pattern.compile("\\bfrom\\b", Pattern.CASE_INSENSITIVE);
     private static final Pattern LOCK_READ = Pattern.compile("\\b(for\\s+update|lock\\s+in\\s+share\\s+mode)\\b", Pattern.CASE_INSENSITIVE);
     private static final Pattern LIMIT_COMMA = Pattern.compile("\\blimit\\s+\\d+\\s*,", Pattern.CASE_INSENSITIVE);
-    private static final Pattern FROM_OR_JOIN_NEXT = Pattern.compile(
-            "\\b(?:from|join)\\s*([^\\s,;()]+|\\()", Pattern.CASE_INSENSITIVE);
-    // 覆盖整个表引用段(含所有 JOIN 之后),不提前在 \bjoin\b 截断,彻底拦截 JOIN 后再写逗号连表
+    // 仅在剥离字符串字面量后的 structural SQL 上匹配整个 FROM 表引用段
     private static final Pattern FROM_CLAUSE = Pattern.compile(
             "\\bfrom\\b(.*?)(?=\\bwhere\\b|\\bgroup\\b|\\bhaving\\b|\\border\\b|\\blimit\\b|$)",
             Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+    // 严格单视图文法: 只允许 1 张白名单视图 + 可选合法别名,零连表/零派生表/零跨库点号
+    private static final Pattern SINGLE_TABLE_REF = Pattern.compile(
+            "^\\s*([a-zA-Z_][a-zA-Z0-9_]*)(?:\\s+(?:as\\s+)?[a-zA-Z_\\u4e00-\\u9fa5][a-zA-Z0-9_\\u4e00-\\u9fa5]*)?\\s*$",
+            Pattern.CASE_INSENSITIVE);
 
     private final JdbcTemplate jdbcTemplate;
     private final LlmGateway llmGateway;
@@ -245,60 +248,104 @@ public class NlQueryService {
                 || sql.contains("#") || sql.contains("`") || sql.contains("\\")) {
             throw new BizException("安全拦截:禁止多条语句、注释、反引号或转义字符");
         }
-        if (!sql.toLowerCase().startsWith("select ")) {
+        // 先校验引号配对并将所有单/双引号字符串字面量替换为占位空串,杜绝 'where'/'limit' 伪造子句边界
+        String structural = stripStringLiterals(sql);
+        if (!structural.toLowerCase().startsWith("select ")) {
             throw new BizException("安全拦截:只允许 SELECT 只读查询");
         }
-        if (FORBIDDEN.matcher(sql).find() || LOCK_READ.matcher(sql).find()) {
-            throw new BizException("安全拦截:包含禁止的 SQL 关键字(写操作/UNION/系统库/锁读/函数)");
+        if (FORBIDDEN.matcher(structural).find() || LOCK_READ.matcher(structural).find()) {
+            throw new BizException("安全拦截:包含禁止的 SQL 关键字(写操作/JOIN/UNION/系统库/锁读/函数)");
         }
-        Matcher selMatcher = SELECT_KW.matcher(sql);
-        int selectCount = 0;
-        while (selMatcher.find()) selectCount++;
-        if (selectCount != 1) {
-            throw new BizException("安全拦截:禁止子查询或多个 SELECT");
+        // 严禁子查询或多个 SELECT / FROM
+        int selectCount = countMatches(SELECT_KW, structural);
+        int fromCount = countMatches(FROM_KW, structural);
+        if (selectCount != 1 || fromCount != 1) {
+            throw new BizException("安全拦截:只允许单条单视图 SELECT 查询,禁止子查询或嵌套 FROM");
         }
-        Matcher fc = FROM_CLAUSE.matcher(sql);
-        while (fc.find()) {
-            if (fc.group(1).contains(",")) {
-                throw new BizException("安全拦截:禁止逗号连表(只能查白名单视图)");
-            }
-        }
-        List<String> allowed = allowedViewsForRole(AiRoleGuard.resolve(userRole));
-        Matcher m = FROM_OR_JOIN_NEXT.matcher(sql);
-        int tableCount = 0;
-        while (m.find()) {
-            String target = m.group(1).trim();
-            if ("(".equals(target) || target.contains(".") || !target.matches("[a-zA-Z_][a-zA-Z0-9_]*")) {
-                throw new BizException("安全拦截:禁止派生表、跨库限定名或非法表标识「" + target + "」");
-            }
-            String tbl = target.toLowerCase();
-            tableCount++;
-            if (!WHITELIST_VIEWS.contains(tbl)) {
-                throw new BizException("安全拦截:表/视图「" + tbl + "」不在只读白名单内");
-            }
-            if (!allowed.contains(tbl)) {
-                throw new BizException("权限围栏拦截:当前角色无权查询敏感财务视图「" + tbl + "」");
-            }
-        }
-        if (tableCount == 0) {
+        Matcher fc = FROM_CLAUSE.matcher(structural);
+        if (!fc.find()) {
             throw new BizException("安全拦截:SQL 未指向任何白名单视图");
         }
-        if (LIMIT_COMMA.matcher(sql).find()) {
+        String fromSegment = fc.group(1);
+        if (fromSegment.contains(",")) {
+            throw new BizException("安全拦截:禁止逗号连表(只能查白名单视图)");
+        }
+        Matcher single = SINGLE_TABLE_REF.matcher(fromSegment);
+        if (!single.matches()) {
+            throw new BizException("安全拦截:FROM 子句只允许指向单张白名单视图(禁止连表/派生表/跨库限定名)");
+        }
+        String tbl = single.group(1).toLowerCase();
+        if (!WHITELIST_VIEWS.contains(tbl)) {
+            throw new BizException("安全拦截:表/视图「" + tbl + "」不在只读白名单内");
+        }
+        List<String> allowed = allowedViewsForRole(AiRoleGuard.resolve(userRole));
+        if (!allowed.contains(tbl)) {
+            throw new BizException(403, "权限围栏拦截:当前角色无权查询敏感财务视图「" + tbl + "」");
+        }
+        if (LIMIT_COMMA.matcher(structural).find()) {
             throw new BizException("安全拦截:禁止 LIMIT offset,count 写法,只允许单一 LIMIT N");
         }
-        Matcher lm = Pattern.compile("\\blimit\\s+(\\d+)\\s*$", Pattern.CASE_INSENSITIVE).matcher(sql);
+        Matcher lm = Pattern.compile("\\blimit\\s+(\\d+)\\s*$", Pattern.CASE_INSENSITIVE).matcher(structural);
         if (lm.find()) {
             int n = Integer.parseInt(lm.group(1));
             if (n <= 0 || n > MAX_LIMIT) {
-                sql = sql.substring(0, lm.start()) + "LIMIT " + MAX_LIMIT;
+                Matcher rawLm = Pattern.compile("\\blimit\\s+\\d+\\s*$", Pattern.CASE_INSENSITIVE).matcher(sql);
+                if (!rawLm.find()) {
+                    throw new BizException("安全拦截:非法的 LIMIT 子句");
+                }
+                sql = sql.substring(0, rawLm.start()) + "LIMIT " + MAX_LIMIT;
             }
         } else {
-            if (Pattern.compile("\\blimit\\b", Pattern.CASE_INSENSITIVE).matcher(sql).find()) {
+            if (Pattern.compile("\\blimit\\b", Pattern.CASE_INSENSITIVE).matcher(structural).find()) {
                 throw new BizException("安全拦截:非法的 LIMIT 子句");
             }
             sql = sql + " LIMIT " + MAX_LIMIT;
         }
         return sql;
+    }
+
+    /** 剥离字符串字面量(反斜杠已提前禁止,只需处理 '' / "" 双写转义),未闭合引号直接拦截 */
+    private static String stripStringLiterals(String sql) {
+        StringBuilder out = new StringBuilder(sql.length());
+        int len = sql.length();
+        int i = 0;
+        while (i < len) {
+            char ch = sql.charAt(i);
+            if (ch == '\'' || ch == '"') {
+                char quote = ch;
+                out.append(quote);
+                i++;
+                boolean closed = false;
+                while (i < len) {
+                    char c = sql.charAt(i);
+                    if (c == quote) {
+                        if (i + 1 < len && sql.charAt(i + 1) == quote) {
+                            i += 2;
+                            continue;
+                        }
+                        closed = true;
+                        out.append(quote);
+                        i++;
+                        break;
+                    }
+                    i++;
+                }
+                if (!closed) {
+                    throw new BizException("安全拦截:存在未闭合的字符串引号");
+                }
+            } else {
+                out.append(ch);
+                i++;
+            }
+        }
+        return out.toString();
+    }
+
+    private static int countMatches(Pattern p, String text) {
+        Matcher m = p.matcher(text);
+        int c = 0;
+        while (m.find()) c++;
+        return c;
     }
 
     private String buildText2SqlPrompt(String question, List<String> allowedViews) {

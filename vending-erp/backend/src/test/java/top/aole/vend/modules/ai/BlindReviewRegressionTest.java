@@ -139,6 +139,12 @@ class BlindReviewRegressionTest {
                 "SELECT * FROM v_ai_loss JOIN(yc_vend_auth_user) ON 1=1 LIMIT 10", "老板"));
         assertThrows(BizException.class, () -> nlQueryService.enforceSafety(
                 "SELECT u.* FROM v_ai_loss JOIN v_ai_loss a ON 1=1, yc_vend_auth_user u LIMIT 10", "老板"));
+        assertThrows(BizException.class, () -> nlQueryService.enforceSafety(
+                "SELECT u.* FROM v_ai_loss JOIN v_ai_loss a ON 'where'='where', yc_vend_auth_user u LIMIT 10", "老板"));
+        assertThrows(BizException.class, () -> nlQueryService.enforceSafety(
+                "SELECT g.* FROM v_ai_loss JOIN v_ai_loss a ON 'limit'='limit', v_ai_month_gross g LIMIT 10", "补货员"));
+        assertThrows(BizException.class, () -> nlQueryService.enforceSafety(
+                "SELECT * FROM v_ai_loss WHERE 原因='unclosed", "老板"));
         String safe = nlQueryService.enforceSafety("SELECT 月份, 原因 FROM v_ai_loss LIMIT 50", "补货员");
         assertTrue(safe.contains("LIMIT 50"));
     }

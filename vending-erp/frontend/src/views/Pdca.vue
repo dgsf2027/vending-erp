@@ -237,7 +237,7 @@ const nlDrafting = ref(false)
 const measureTouched = ref(false)
 let draftSeq = 0
 async function runNlPdcaDraft() {
-  draftSeq++
+  const seq = ++draftSeq
   if (!nlDraftText.value.trim()) {
     ElMessage.warning('请输入要改进的问题，如“2号机老吞货，两周内损耗压到30元以下”')
     return
@@ -249,6 +249,7 @@ async function runNlPdcaDraft() {
       scope: form.sourceScene,
       context: nlDraftText.value.trim(),
     })
+    if (seq !== draftSeq || !dialogVisible.value) return
     if (res.suggestedScene) form.sourceScene = String(res.suggestedScene)
     if (res.measureTitle) form.problemDesc = String(res.measureTitle)
     if (res.measureDetail) form.measure = String(res.measureDetail)

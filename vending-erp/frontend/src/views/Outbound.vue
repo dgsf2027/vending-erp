@@ -109,7 +109,7 @@ const dirtyQtyItems = computed(() => {
 })
 const savingQuickAdj = ref(false)
 
-async function saveDirtyQtys(showToast = true) {
+async function saveDirtyQtys(showToast = true, reopenDialog = true) {
   const dirty = dirtyQtyItems.value
   if (!dirty.length || !detail.value) return
   savingQuickAdj.value = true
@@ -120,7 +120,9 @@ async function saveDirtyQtys(showToast = true) {
     if (showToast) {
       ElMessage.success(`已保存 ${dirty.length} 项快调带出量草稿(op_log 留痕)`)
     }
-    await openDetail({ id: detail.value.ticket.id }, true)
+    if (reopenDialog && detailVisible.value) {
+      await openDetail({ id: detail.value.ticket.id }, true, false)
+    }
     await load()
   } catch (e: unknown) {
     ElMessage.error((e as Error)?.message || '保存带出量失败')
@@ -130,12 +132,22 @@ async function saveDirtyQtys(showToast = true) {
   }
 }
 
-async function openDetail(row: PrekitTicketRow | { id: number }, preserveTouched = false) {
+async function openDetail(row: PrekitTicketRow | { id: number }, preserveTouched = false, preserveOtherEdits = false) {
+  const prevDirty: Record<number, number> = {}
+  if (preserveOtherEdits && detail.value && detail.value.ticket.id === row.id) {
+    for (const it of detail.value.items) {
+      if (qtyEdit[it.id] != null && Number(qtyEdit[it.id]) !== Number(it.qtyPlanned)) {
+        prevDirty[it.id] = Number(qtyEdit[it.id])
+      }
+    }
+  }
   detailVisible.value = true
   detailLoading.value = true
   try {
     detail.value = await ticketDetail(row.id)
-    for (const item of detail.value.items) qtyEdit[item.id] = Number(item.qtyPlanned)
+    for (const item of detail.value.items) {
+      qtyEdit[item.id] = prevDirty[item.id] != null ? prevDirty[item.id] : Number(item.qtyPlanned)
+    }
     if (!preserveTouched) {
       touchedItems.value = new Set()
       quickAdjustText.value = ''
@@ -174,7 +186,7 @@ async function saveQty(item: PrekitItemRow) {
   touchedItems.value.add(item.id)
   await updateItemQty(item.id, v)
   ElMessage.success(`「${item.productName}」带出量已改为 ${v}(op_log 留痕)`)
-  await openDetail({ id: item.ticketId }, true)
+  await openDetail({ id: item.ticketId }, true, true)
   await load()
 }
 
@@ -186,7 +198,7 @@ async function doExecute(id: number, ticketNo: string) {
   )
   try {
     if (detail.value && detail.value.ticket.id === id && dirtyQtyItems.value.length > 0) {
-      await saveDirtyQtys(false)
+      await saveDirtyQtys(false, false)
     }
     await executeTicket(id)
   } catch (e) {
