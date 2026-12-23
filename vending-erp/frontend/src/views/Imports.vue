@@ -121,6 +121,9 @@ function makeUploader(type: ImportFileType) {
       fixResult.value = null // 每次新上传清掉上次的自愈建议
       fixMap.value = {}
       previewVisible.value = true
+      if (preview.value && !preview.value.columnsOk) {
+        runFixSuggest(false).catch(() => {})
+      }
     } catch (error) {
       uploadError.value = (error as Error).message || '读取表格失败，请检查文件后重试'
     } finally {
@@ -908,7 +911,8 @@ function batchAllConfigured(batch: ImportBatch): boolean {
             </el-button>
           </div>
           <template v-if="fixResult && fixResult.mappings.length">
-            <div class="text-12px text-gray-500 mb-8px flex items-center gap-6px">
+            <div class="text-12px text-gray-500 mb-8px flex items-center gap-6px flex-wrap">
+              <span v-if="fixResult.memoryHit" class="chip c-green">🧠 0ms命中历史模板记忆</span>
               {{ fixResult.mode }} · 置信 {{ Math.round((fixResult.confidence ?? 0) * 100) }}%
               <LlmTransparencyBadge v-if="fixResult.llmCallId != null" :call-id="fixResult.llmCallId" size="mini" />
             </div>

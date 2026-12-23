@@ -79,6 +79,7 @@ export interface FixSuggestResp {
   confidence: number
   llmCallId: number | null
   mode: string
+  memoryHit?: boolean
 }
 
 /** 失败行(供修改重导) */

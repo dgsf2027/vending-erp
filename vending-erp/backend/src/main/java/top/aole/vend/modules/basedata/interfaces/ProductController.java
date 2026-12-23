@@ -14,6 +14,7 @@ import top.aole.vend.common.exception.BizException;
 import top.aole.vend.common.result.R;
 import top.aole.vend.modules.basedata.application.ProductImportService;
 import top.aole.vend.modules.basedata.application.ProductService;
+import top.aole.vend.modules.basedata.application.ProductSmartDraftService;
 import top.aole.vend.modules.basedata.application.ProductDeletionService;
 import top.aole.vend.modules.basedata.domain.entity.Product;
 import top.aole.vend.modules.basedata.interfaces.dto.Dtos;
@@ -37,6 +38,7 @@ public class ProductController {
     private final ProductService productService;
     private final ProductDeletionService productDeletionService;
     private final ProductImportService productImportService;
+    private final ProductSmartDraftService productSmartDraftService;
 
     @ApiOperation("分页列表(名称/编码/条码关键字 + 分类 + 状态)")
     @GetMapping
@@ -68,6 +70,18 @@ public class ProductController {
     public R<Product> update(@PathVariable Long id, @RequestBody Product product,
                              @RequestHeader(value = Operators.HEADER, required = false) String userName) {
         return R.ok(productService.update(id, product, Operators.resolve(userName)));
+    }
+
+    @ApiOperation("AI-First 商品极速建档解析(0ms规则+8200语义精修+条码/规范名查重)")
+    @PostMapping("/smart-draft")
+    public R<ProductSmartDraftService.SmartDraftResp> smartDraft(@RequestBody ProductSmartDraftService.SmartDraftReq req) {
+        return R.ok(productSmartDraftService.draft(req));
+    }
+
+    @ApiOperation("物理商品 SKU 规范名确定性预览(剥离促销废词+统一容量单位)")
+    @PostMapping("/normalize-name")
+    public R<java.util.Map<String, Object>> normalizeName(@RequestBody ProductSmartDraftService.NormalizeReq req) {
+        return R.ok(productSmartDraftService.normalizePreview(req));
     }
 
     @ApiOperation("删除未使用商品(有业务记录或配置引用则拒绝,删除过程留审计)")
