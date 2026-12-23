@@ -5,6 +5,10 @@ import SettlementPanel from '@/components/money/SettlementPanel.vue'
 import ClaimPanel from '@/components/money/ClaimPanel.vue'
 import ExpensePanel from '@/components/money/ExpensePanel.vue'
 import OfflineSaleDialog from '@/components/money/OfflineSaleDialog.vue'
+import VoucherTopFlipBar from '@/components/money/VoucherTopFlipBar.vue'
+import LlmTransparencyBadge from '@/components/ai/LlmTransparencyBadge.vue'
+import MockBadge from '@/components/ai/MockBadge.vue'
+import { aiApi, type InsightResp } from '@/api/ai'
 import {
   listAccounts,
   pageFlows,
@@ -198,10 +202,34 @@ function money(v: number | string | null | undefined): string {
   return Number(v).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 }
 
+
+// ============ ⑧ AI 资金与对账洞察(P0-4 点亮) ============
+const moneyInsight = ref<InsightResp | null>(null)
+const insightLoading = ref(false)
+const showInsightEvidence = ref(false)
+
+async function loadMoneyInsight(force = false) {
+  insightLoading.value = true
+  try {
+    moneyInsight.value = await aiApi.insight('money-overview', force)
+  } catch {
+    moneyInsight.value = null
+  } finally {
+    insightLoading.value = false
+  }
+}
+
+function onVoucherCreated() {
+  loadAccounts()
+  loadFlows()
+  loadMoneyInsight(false)
+}
+
 onMounted(() => {
   loadAccounts()
   loadFee()
   loadFlows()
+  loadMoneyInsight(false)
 })
 </script>
 
@@ -215,6 +243,9 @@ onMounted(() => {
     <p class="ledger-note">
       规矩只有一条:<b>每一笔钱的进出都有一行流水,每行流水都能追到单据</b>。应付、待收都是系统算的,不用人记。
     </p>
+
+    <!-- P0-4 顶部翻转凭证识单工作台 -->
+    <VoucherTopFlipBar @created="onVoucherCreated" />
 
     <!-- ① 账户余额卡行(mockup g4:真实账户 + 平台待结算「在途」 + 本月平台扣费) -->
     <div class="acct-grid" v-loading="accountsLoading" data-block="account-cards">
@@ -358,13 +389,34 @@ onMounted(() => {
         <span class="mini" style="margin-left: 8px">货和钱一起盘,面板就在盘点页下方</span>
       </div>
 
-      <!-- ⑧ AI 资金洞察灰位(M4 开放,mockup 卡位画灰防"做没做"分不清) -->
-      <div class="ledger-card milestone-card" data-block="ai-insight">
-        <h3 style="color: #b9b2a0">🤖 AI 资金洞察 <span class="chip c-gray">里程碑 4 开放</span></h3>
-        <p class="mini" style="line-height: 1.9; margin: 0">
-          费率异动亮灯(手续费率环比突变)· 结算差异自动归因(退款/漏单/额外扣款)·
-          资金趋势与回本预测 —— 数据基座本页已备好,M4 点亮。
-        </p>
+      <!-- ⑧ AI 资金与对账洞察(P0-4 已点亮,同源 factRefs 下钻) -->
+      <div class="ledger-card" data-block="ai-insight" v-loading="insightLoading">
+        <h3 class="flex items-center gap-6px flex-wrap">
+          <span>🧠 AI 资金与对账洞察</span>
+          <MockBadge v-if="moneyInsight" :mode="moneyInsight.model" />
+          <LlmTransparencyBadge v-if="moneyInsight?.llmCallId" :call-id="moneyInsight.llmCallId" size="mini" />
+          <el-button link size="small" style="margin-left: auto" @click="showInsightEvidence = !showInsightEvidence">
+            {{ showInsightEvidence ? '收起证据' : '下钻证据 ›' }}
+          </el-button>
+          <el-button link size="small" @click="loadMoneyInsight(true)">刷新</el-button>
+        </h3>
+        <template v-if="moneyInsight">
+          <div v-if="moneyInsight.conclusions?.length" class="flex flex-col gap-6px">
+            <div v-for="(c, idx) in moneyInsight.conclusions" :key="idx" class="flex items-center justify-between gap-8px text-13px">
+              <span>{{ c.kind === 'blocker' ? '🔴' : c.kind === 'action' ? '🟡' : '🟢' }} <b>{{ c.title }}</b>：{{ c.summary }}</span>
+              <el-button v-if="c.actionLink && c.actionLink !== '/money'" link type="primary" size="small" @click="router.push(c.actionLink)">
+                {{ c.actionLabel || '前往 →' }}
+              </el-button>
+            </div>
+          </div>
+          <p v-else class="mini" style="line-height: 1.8; margin: 0">{{ moneyInsight.text }}</p>
+          <div v-if="showInsightEvidence && moneyInsight.evidenceMap" style="margin-top: 8px; padding-top: 8px; border-top: 1px dashed #e2e8f0">
+            <div v-for="(ev, k) in moneyInsight.evidenceMap" :key="k" class="mini" style="margin-bottom: 4px">
+              <b>{{ ev.label }}</b>：{{ ev.value }} <span style="color: #64748b">（来源：{{ ev.source }}{{ ev.formula ? ` · ${ev.formula}` : '' }}）</span>
+            </div>
+          </div>
+        </template>
+        <p v-else class="mini" style="margin: 0">正在汇总资金四灯与实盘/在途余额…</p>
       </div>
     </div>
 

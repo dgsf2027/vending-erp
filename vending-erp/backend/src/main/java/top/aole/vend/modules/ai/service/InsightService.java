@@ -6,6 +6,10 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import top.aole.vend.common.exception.BizException;
 import top.aole.vend.modules.ai.domain.AiScenes;
+import top.aole.vend.modules.ai.domain.FactBundle;
+import top.aole.vend.modules.money.dto.MoneyDtos;
+import top.aole.vend.modules.money.service.AccountService;
+import top.aole.vend.modules.report.service.MoneyLightsService;
 import top.aole.vend.modules.finreport.dto.FinReportDtos;
 import top.aole.vend.modules.finreport.service.AssetSnapshotService;
 import top.aole.vend.modules.stocktake.dto.StocktakeDtos;
@@ -14,6 +18,7 @@ import top.aole.vend.modules.stocktake.service.StocktakeService;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -33,11 +38,14 @@ public class InsightService {
     public static final String SCENE_STOCKTAKE = "stocktake-diff";
     public static final String SCENE_SETTLEMENT = "settlement-diff";
     public static final String SCENE_ASSET = "asset-mom";
+    public static final String SCENE_MONEY_OVERVIEW = "money-overview";
 
     private final StocktakeService stocktakeService;
     private final AssetSnapshotService assetSnapshotService;
     private final org.springframework.jdbc.core.JdbcTemplate jdbcTemplate;
     private final LlmGateway llmGateway;
+    private final MoneyLightsService moneyLightsService;
+    private final AccountService accountService;
 
     /** 生成某个挂点的 AI 解读(四件套 + idempotent) */
     public Map<String, Object> generate(String subScene, boolean force) {
@@ -51,6 +59,9 @@ public class InsightService {
                 break;
             case SCENE_ASSET:
                 digest = assetDigest();
+                break;
+            case SCENE_MONEY_OVERVIEW:
+                digest = moneyOverviewDigest();
                 break;
             default:
                 throw new BizException("未知解读挂点:" + subScene
@@ -80,6 +91,11 @@ public class InsightService {
         resp.put("llmCallId", result.getCall().getId());
         resp.put("cacheHit", result.isCacheHit());
         resp.put("model", result.getCall().getModel());
+        if (digest.factBundle != null) {
+            resp.put("facts", digest.factBundle.getFacts());
+            resp.put("evidenceMap", digest.factBundle.getEvidenceMap());
+            resp.put("conclusions", digest.conclusions);
+        }
         return resp;
     }
 
@@ -91,6 +107,8 @@ public class InsightService {
         String reasoning;
         String dataJson;
         BigDecimal confidence;
+        FactBundle factBundle;
+        List<FactBundle.ConclusionItem> conclusions;
     }
 
     /** 盘点差异汇总:近 3 个月损耗按原因(与 loss-stats 报表同口径) */
@@ -177,6 +195,120 @@ public class InsightService {
                 nz(cur.getPayableTotal()),
                 delta.compareTo(BigDecimal.ZERO) >= 0 ? "家底在变厚,方向对。" : "家底在变薄,看看是压货了还是应付涨了。");
         d.confidence = new BigDecimal("0.90");
+        return d;
+    }
+
+
+    /** P0-4 钱账全貌 2 分钟洞察(同源聚合 MoneyLightsService + AccountService 实盘/在途余额,绑定 factRefs) */
+    private Digest moneyOverviewDigest() {
+        MoneyLightsService.MoneyLightsResp lights = moneyLightsService.lights();
+        List<MoneyDtos.AccountRow> accounts = accountService.list();
+        BigDecimal realCash = BigDecimal.ZERO;
+        BigDecimal transitCash = BigDecimal.ZERO;
+        for (MoneyDtos.AccountRow a : accounts) {
+            if (a.getStatus() != null && a.getStatus() != 1) continue;
+            BigDecimal bal = nz(a.getBalance());
+            if (Boolean.TRUE.equals(a.getIsVirtual())) {
+                transitCash = transitCash.add(bal);
+            } else {
+                realCash = realCash.add(bal);
+            }
+        }
+
+        String today = LocalDate.now().toString();
+        FactBundle bundle = FactBundle.builder().dataAsOf(today).build();
+        bundle.getFacts().put("realCashTotal", realCash);
+        bundle.getFacts().put("transitBalance", transitCash);
+        bundle.getFacts().put("overduePayableCount", lights.getOverduePayableCount());
+        bundle.getFacts().put("diffTotal", lights.getDiffTotal());
+        bundle.getFacts().put("claimOverdueCount", lights.getClaimOverdueCount());
+
+        bundle.putEvidence(FactBundle.EvidenceItem.builder()
+                .key("realCashTotal").label("可用实盘现金合计")
+                .value("¥" + realCash.setScale(2, RoundingMode.HALF_UP))
+                .source("AccountService.list() 真实启用账户").asOf(today)
+                .formula("Σ 真实启用账户余额").deepLink("/money").minRole("FINANCE").build());
+        bundle.putEvidence(FactBundle.EvidenceItem.builder()
+                .key("transitBalance").label("平台在途待结算款")
+                .value("¥" + transitCash.setScale(2, RoundingMode.HALF_UP))
+                .source("AccountService.list() 虚拟账户").asOf(today)
+                .formula("平台待结算户当前余额").deepLink("/money").minRole("FINANCE").build());
+        bundle.putEvidence(FactBundle.EvidenceItem.builder()
+                .key("overduePayableCount").label("逾期应付供应商家数")
+                .value(lights.getOverduePayableCount() + " 家(最长" + lights.getMaxOverdueDays() + "天)")
+                .source("MoneyLightsService.lights()").asOf(today)
+                .formula("due_date < 今日的未付结算单").deepLink("/suppliers").minRole("FINANCE").build());
+        bundle.putEvidence(FactBundle.EvidenceItem.builder()
+                .key("diffTotal").label("差异挂起单据合计")
+                .value(lights.getDiffTotal() + " 笔(结算" + lights.getDiffBillCount()
+                        + "/付款" + lights.getDiffPaymentCount() + "/平台" + lights.getDiffSettlementCount() + ")")
+                .source("MoneyLightsService.lights()").asOf(today)
+                .formula("三表状态='差异挂起'笔数之和").deepLink("/money").minRole("FINANCE").build());
+        bundle.putEvidence(FactBundle.EvidenceItem.builder()
+                .key("claimOverdueCount").label("超30天未到账索赔")
+                .value(lights.getClaimOverdueCount() + " 笔")
+                .source("yc_vend_claim(申请中>30天)").asOf(today)
+                .formula("申请中且超过30天未到账").deepLink("/money").minRole("ALL").build());
+
+        List<FactBundle.ConclusionItem> conclusions = new ArrayList<>();
+        List<String> lines = new ArrayList<>();
+        if (lights.getRedTotal() == 0) {
+            String msg = String.format("钱账四灯全绿：当前可用实盘资金 ¥%s，平台在途待结算 ¥%s，无逾期应付或差异挂起。",
+                    realCash.setScale(2, RoundingMode.HALF_UP), transitCash.setScale(2, RoundingMode.HALF_UP));
+            lines.add(msg);
+            conclusions.add(FactBundle.ConclusionItem.builder()
+                    .kind("overview").title("钱账健康").summary(msg)
+                    .factRefs(java.util.Arrays.asList("realCashTotal", "transitBalance"))
+                    .actionLink("/money").actionLabel("核对流水").build());
+        } else {
+            if (lights.getOverduePayableCount() > 0) {
+                String msg = String.format("有 %d 家供应商应付已逾期(最长 %d 天)，建议优先去供应商往来核对付款。",
+                        lights.getOverduePayableCount(), lights.getMaxOverdueDays());
+                lines.add(msg);
+                conclusions.add(FactBundle.ConclusionItem.builder()
+                        .kind("blocker").title("逾期应付").summary(msg)
+                        .factRefs(java.util.Collections.singletonList("overduePayableCount"))
+                        .actionLink("/suppliers").actionLabel("去付供应商").build());
+            }
+            if (lights.getDiffTotal() > 0) {
+                String msg = String.format("当前共有 %d 笔差异挂起单据(结算/付款/平台对账)，需核对凭证差额并补说明收口。", lights.getDiffTotal());
+                lines.add(msg);
+                conclusions.add(FactBundle.ConclusionItem.builder()
+                        .kind("blocker").title("差异挂起").summary(msg)
+                        .factRefs(java.util.Collections.singletonList("diffTotal"))
+                        .actionLink("/money").actionLabel("去处理差异").build());
+            }
+            if (lights.getClaimOverdueCount() > 0) {
+                String msg = String.format("有 %d 笔索赔申请挂账超 30 天未到账，建议催促厂家/平台打款。", lights.getClaimOverdueCount());
+                lines.add(msg);
+                conclusions.add(FactBundle.ConclusionItem.builder()
+                        .kind("action").title("超期索赔").summary(msg)
+                        .factRefs(java.util.Collections.singletonList("claimOverdueCount"))
+                        .actionLink("/money").actionLabel("去催索赔").build());
+            }
+            if (lights.isSettleOverdue()) {
+                String msg = String.format("平台在途货款已滞留 %s 天(待结 ¥%s)，请核对平台打款并录结算单。",
+                        lights.getSettleOldestDays(), transitCash.setScale(2, RoundingMode.HALF_UP));
+                lines.add(msg);
+                conclusions.add(FactBundle.ConclusionItem.builder()
+                        .kind("blocker").title("在途滞留").summary(msg)
+                        .factRefs(java.util.Collections.singletonList("transitBalance"))
+                        .actionLink("/money").actionLabel("去核平台结算").build());
+            }
+        }
+        FactRefValidator.Result vr = FactRefValidator.validate(bundle, conclusions, "老板");
+        if (!vr.isValid()) {
+            throw new BizException("钱账洞察事实引用校验失败:" + vr.getReason());
+        }
+
+        Digest d = new Digest();
+        d.title = "资金与对账 2 分钟洞察";
+        d.factBundle = bundle;
+        d.conclusions = vr.getConclusions();
+        d.dataJson = JSONUtil.toJsonStr(bundle.getFacts());
+        d.reasoning = "规则同源口径: MoneyLightsService 钱账四灯 + AccountService 实盘与在途余额(全部经 factRefs 校验,LLM 未算钱)。";
+        d.draft = String.join(" ", lines);
+        d.confidence = accounts.isEmpty() ? new BigDecimal("0.40") : new BigDecimal("0.92");
         return d;
     }
 

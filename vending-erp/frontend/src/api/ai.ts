@@ -111,6 +111,52 @@ export interface Anomaly {
   metrics: Record<string, unknown>
 }
 
+
+export interface VoucherPreviewResp {
+  tempToken?: string | null
+  fileName?: string | null
+  fileSha256?: string | null
+  docKind: 'expense' | 'payment' | 'claim' | 'settlement' | 'offline_sale' | string
+  docKindLabel: string
+  expenseCategory?: string | null
+  amount?: number | null
+  feeAmount?: number | null
+  bizDate?: string | null
+  counterparty?: string | null
+  accountHint?: string | null
+  summary?: string | null
+  suggestedAccountId?: number | null
+  suggestedAccountName?: string | null
+  matchedSupplierId?: number | null
+  matchedSupplierName?: string | null
+  matchedSettleBillId?: number | null
+  matchedSettleBillNo?: string | null
+  matchedClaimId?: number | null
+  matchedClaimNo?: string | null
+  duplicateWarning: boolean
+  duplicateReason?: string | null
+  largeAmountWarning: boolean
+  t3HardStop: boolean
+  hardStopReasons: string[]
+  fieldStates: Record<string, string>
+  llmCallId?: number | null
+  sourceMode?: string | null
+  degraded: boolean
+  degradedReason?: string | null
+}
+
+export interface InsightResp {
+  subScene: string
+  title: string
+  text: string
+  llmCallId?: number | null
+  cacheHit?: boolean
+  model?: string | null
+  facts?: Record<string, unknown>
+  evidenceMap?: Record<string, EvidenceItem>
+  conclusions?: ConclusionItem[]
+}
+
 export interface NlQueryResult {
   question: string
   matchedTemplate: string
@@ -142,11 +188,23 @@ export const aiApi = {
     request.post('/v1/ai/alias/suggest', null, { params: { force } }),
 
   // #2 凭证识别
+  ocrPreview: (file?: File | null, rawText?: string): Promise<VoucherPreviewResp> => {
+    const fd = new FormData()
+    if (file) fd.append('file', file)
+    if (rawText) fd.append('rawText', rawText)
+    return request.post('/v1/ai/ocr/preview', fd)
+  },
+  bindTempVoucher: (payload: {
+    tempToken: string
+    refType: string
+    refId: number
+    attType: string
+  }): Promise<number> => request.post('/v1/ai/ocr/bind-temp', payload),
   ocr: (attachmentId: number, force = false): Promise<Record<string, unknown>> =>
     request.post(`/v1/ai/ocr/${attachmentId}`, null, { params: { force } }),
 
   // #3 解释层
-  insight: (subScene: string, force = false): Promise<Record<string, unknown>> =>
+  insight: (subScene: string, force = false): Promise<InsightResp> =>
     request.get(`/v1/ai/insight/${subScene}`, { params: { force } }),
 
   // #4 异常侦探

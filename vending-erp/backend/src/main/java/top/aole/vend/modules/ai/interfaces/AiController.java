@@ -91,6 +91,31 @@ public class AiController {
 
     // ============================== #2 凭证识别 ==============================
 
+    @ApiOperation("#2 顶部翻转凭证预览(图片/PDF/一句话财务说明 -> 分类+防重+待付匹配+暂存附件)")
+    @PostMapping("/ocr/preview")
+    public R<CredentialOcrService.VoucherPreviewResp> ocrPreview(
+            @RequestParam(value = "file", required = false) org.springframework.web.multipart.MultipartFile file,
+            @RequestParam(value = "rawText", required = false) String rawText) {
+        return R.ok(credentialOcrService.previewVoucher(file, rawText));
+    }
+
+    @Data
+    public static class BindTempVoucherReq {
+        private String tempToken;
+        private String refType;
+        private Long refId;
+        private String attType;
+    }
+
+    @ApiOperation("#2 将顶部暂存凭证一步正式绑定到刚建好的单据")
+    @PostMapping("/ocr/bind-temp")
+    public R<Long> bindTempVoucher(
+            @RequestBody BindTempVoucherReq req,
+            @RequestHeader(value = Operators.HEADER, required = false) String userName) {
+        return R.ok(credentialOcrService.bindTemp(
+                req.getTempToken(), req.getRefType(), req.getRefId(), req.getAttType(), null, Operators.resolve(userName)));
+    }
+
     @ApiOperation("#2 识别凭证 → 金额/日期/对方(预填表单可人工改;写 attachment.ocr_json)")
     @PostMapping("/ocr/{attachmentId}")
     public R<Object> ocr(@PathVariable Long attachmentId,
