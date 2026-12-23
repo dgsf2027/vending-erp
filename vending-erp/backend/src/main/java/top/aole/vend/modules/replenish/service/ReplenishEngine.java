@@ -8,7 +8,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import top.aole.vend.common.config.LlmProperties;
 import top.aole.vend.common.exception.BizException;
-import top.aole.vend.modules.ai.domain.ILlmService;
+import top.aole.vend.modules.ai.domain.AiScenes;
+import top.aole.vend.modules.ai.domain.LlmReply;
+import top.aole.vend.modules.ai.service.LlmGateway;
 import top.aole.vend.modules.ai.domain.entity.LlmCallLog;
 import top.aole.vend.modules.ai.mapper.LlmCallLogMapper;
 import top.aole.vend.modules.basedata.application.OpLogService;
@@ -83,7 +85,7 @@ public class ReplenishEngine {
     private final StockService stockService;
     private final ReportService reportService;
     private final PurchaseOrderService purchaseOrderService;
-    private final ILlmService llmService;
+    private final LlmGateway llmGateway;
     private final LlmCallLogMapper llmCallLogMapper;
     private final LlmProperties llmProperties;
     private final OpLogService opLogService;
@@ -367,40 +369,24 @@ public class ReplenishEngine {
 
     // ============================== AI 解释(mock)+ 透明四件套落库 ==============================
 
-    /** 规则出数字后,调 ILlmService(mock)生成一句人话,连同四件套落 llm_call_log */
+    /** 0ms 规则直出收编进 LlmGateway:零事务内同步外部 HTTP 外呼,24h 幂等复用,置信来源诚实标 computed */
     private void attachExplain(ReplenishPlan plan, ConfigResolver cfg, DemandStats stats,
                                Map<String, Object> detail, String draft) {
-        long start = System.currentTimeMillis();
-        String model = cfg.llmModel(llmProperties);
-        String prompt = "你是售卖机补货助理。以下是规则引擎算好的补货建议(数字不许改),"
-                + "请用一句大白话向老板解释。\n草稿:" + draft + "\n计算明细:" + plan.getFormulaJson();
-        String output;
-        String callStatus = "成功";
-        try {
-            output = llmService.chat(prompt);
-        } catch (Exception ex) {
-            log.warn("[Replenish] AI 解释失败,降级用规则草稿:{}", ex.getMessage());
-            output = draft;
-            callStatus = "降级";
-        }
-
-        LlmCallLog call = new LlmCallLog();
-        call.setScene(SCENE);
-        call.setModel(model);
-        call.setPromptFingerprint("replenish-explain-v1");
-        call.setIdempotentKey(SCENE + ":" + plan.getPlanType() + ":" + plan.getMachineId()
-                + ":" + plan.getProductId() + ":" + plan.getPlanDate());
-        call.setCacheHit(0);
-        call.setInputDigest(plan.getFormulaJson());
-        call.setReasoning("规则引擎计算过程(LLM 未参与算数):" + detail.get("策略"));
-        call.setOutputText(output);
-        call.setConfidence(stats == null ? new BigDecimal("0.5") : stats.confidence());
-        call.setDurationMs((int) (System.currentTimeMillis() - start));
-        call.setCallStatus(callStatus);
-        llmCallLogMapper.insert(call);
-
-        plan.setAiExplain(output);
-        plan.setLlmCallId(call.getId());
+        String bizKey = plan.getPlanType() + ":" + plan.getMachineId() + ":" + plan.getProductId();
+        LlmGateway.GatewayResult gw = llmGateway.record(LlmGateway.LlmTask.builder()
+                .scene(AiScenes.EXPLAIN)
+                .sceneLabel(SCENE)
+                .bizKey(bizKey)
+                .prompt("规则直出补货解释(0ms,不发外部HTTP)")
+                .reasoning("规则引擎计算过程(LLM 未参与算数):" + detail.get("策略"))
+                .inputDigest(plan.getFormulaJson())
+                .confidence(stats == null ? new BigDecimal("0.50") : stats.confidence())
+                .confidenceSource("computed")
+                .promptFingerprint("replenish-rule-0ms-v2")
+                .fallbackText(draft)
+                .build(), LlmReply.rule(draft), false);
+        plan.setAiExplain(gw.getCall().getOutputText());
+        plan.setLlmCallId(gw.getCall().getId());
     }
 
     // ============================== 查询 / 忽略 ==============================

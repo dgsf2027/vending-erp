@@ -1,7 +1,7 @@
 import request from '@/utils/request'
 
 /**
- * AI 接入点全家桶 API(M4-5)。mock 网关,真 key 后一键启用;后端 R 已解包出 data。
+ * AI 接入点全家桶 API(统一经本地 8200 AI 中台,支持 0ms 本地规则兜底与优雅降级)。
  */
 
 export interface AiModelRow {
@@ -13,6 +13,71 @@ export interface AiModelRow {
   effectiveModel: string
   phase: number
   wired: boolean
+}
+
+export interface AiHealthStatus {
+  status: 'online' | 'degraded' | 'mock'
+  configured: boolean
+  hubUrl: string
+  message: string
+  checkedAt: string
+  wiredSceneCount: number
+  totalSceneCount: number
+  piiSanitizerEnabled: boolean
+  promptGuardEnabled: boolean
+}
+
+export interface AiPolicyRow {
+  scene: string
+  rolloutMode: 'OFF' | 'SHADOW' | 'ENABLED'
+  revokeWindowHours: number
+  circuitBreakerRate: number
+  minSamples: number
+  trippedAt: string | null
+  tripReason: string | null
+  updatedBy: string | null
+  stats30d: {
+    total: number
+    accept: number
+    edit: number
+    override: number
+    revoke: number
+    overrideOrRevokeRate: number
+  }
+}
+
+export interface AiFeedbackReq {
+  scene: string
+  llmCallId?: number | null
+  refType?: string
+  refId?: string
+  actionType: 'ACCEPT' | 'EDIT' | 'OVERRIDE' | 'REVOKE'
+  reasonCode?: string
+  reasonNote?: string
+  beforeValue?: string
+  afterValue?: string
+}
+
+export interface EvidenceItem {
+  key: string
+  label: string
+  value: string
+  verdict?: string
+  source?: string
+  asOf?: string
+  formula?: string
+  deepLink?: string
+  minRole?: string
+  rawRows?: Array<Record<string, unknown>>
+}
+
+export interface ConclusionItem {
+  kind: 'overview' | 'highlight' | 'blocker' | 'action' | string
+  title: string
+  summary: string
+  actionLink?: string
+  actionLabel?: string
+  factRefs: string[]
 }
 
 /** 透明四件套(🔬 弹窗) */
@@ -27,11 +92,6 @@ export interface LlmTransparency {
   reasoning: string | null
   outputText: string | null
   confidence: number | null
-  /**
-   * 置信分来源(后端并行票在加):
-   *   'computed' = 按本次数据完备度 / 相似度真算;'fixed' = 基准置信(固定档,按结论类型给定)。
-   * 取不到(旧后端 / 字段未返)时前端按占位说明展示,不报错。
-   */
   confidenceSource?: string | null
   inputDigest: string | null
   cost: {
@@ -47,6 +107,7 @@ export interface Anomaly {
   type: string
   title: string
   severity: string
+  confidence?: number
   metrics: Record<string, unknown>
 }
 
@@ -58,9 +119,19 @@ export interface NlQueryResult {
   llmCallId: number
   cacheHit: boolean
   mode: string
+  degraded?: boolean
 }
 
 export const aiApi = {
+  // 中台健康探活与治理策略
+  health: (force = false): Promise<AiHealthStatus> =>
+    request.get('/v1/ai/health', { params: { force } }),
+  policies: (): Promise<AiPolicyRow[]> => request.get('/v1/ai/policies'),
+  updatePolicy: (scene: string, rolloutMode: 'OFF' | 'SHADOW' | 'ENABLED'): Promise<unknown> =>
+    request.put(`/v1/ai/policies/${scene}`, { rolloutMode }),
+  feedback: (req: AiFeedbackReq): Promise<Record<string, unknown>> =>
+    request.post('/v1/ai/feedback', req),
+
   // 设置中心:模型配置
   models: (): Promise<AiModelRow[]> => request.get('/v1/ai/models'),
   setModel: (scene: string, model: string): Promise<void> =>
@@ -81,12 +152,23 @@ export const aiApi = {
   // #4 异常侦探
   anomalies: (): Promise<Anomaly[]> => request.get('/v1/ai/anomalies'),
   anomalyExplain: (anomaly: Anomaly, force = false): Promise<Record<string, unknown>> =>
-    request.post('/v1/ai/anomalies/explain', anomaly, { params: { force } }),
+    request.post('/v1/ai/anomalies/explain', { key: anomaly.key }, { params: { force } }),
 
   // #6 NL 查数
   nlQuery: (q: string, force = false): Promise<NlQueryResult> =>
     request.get('/v1/ai/nl-query', { params: { q, force } }),
   nlSuggestions: (): Promise<string[]> => request.get('/v1/ai/nl-query/suggestions'),
+
+  // #7 PDCA 起草
+  pdcaDraft: (req: {
+    bizKey?: string
+    metricName: string
+    actualValue?: number | null
+    targetValue?: number | null
+    scope?: string
+    context?: string
+    force?: boolean
+  }): Promise<Record<string, unknown>> => request.post('/v1/ai/pdca/draft', req),
 
   // 🔬 透明四件套
   transparency: (llmCallId: number): Promise<LlmTransparency> =>

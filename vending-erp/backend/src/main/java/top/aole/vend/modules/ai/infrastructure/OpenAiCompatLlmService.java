@@ -12,13 +12,12 @@ import top.aole.vend.common.config.LlmProperties;
 import top.aole.vend.common.exception.BizException;
 import top.aole.vend.modules.ai.domain.ILlmService;
 import top.aole.vend.modules.ai.domain.LlmReply;
+import top.aole.vend.modules.ai.service.AiPiiSanitizer;
 
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * 真网关实现:OpenAI 兼容协议 POST {baseUrl}/chat/completions。
- * 断路铁律:llm.* 未配置时绝不发网络请求(先 isConfigured 硬校验,测试断言 requestCount==0)。
- * 业务方永远不要直接注入本类——走 RoutingLlmService(@Primary)自动路由。
+ * 真网关实现:统一对接本地 8200 AI 中台 OpenAI 兼容协议 POST {AI_HUB_URL}/chat/completions。
  */
 @Slf4j
 @Service("openAiCompatLlmService")
@@ -27,7 +26,6 @@ public class OpenAiCompatLlmService implements ILlmService {
 
     private final LlmProperties llmProperties;
 
-    /** 累计真实外呼次数(mock 断路测试的证据:无 key 时恒为 0) */
     private final AtomicLong requestCount = new AtomicLong(0);
 
     public long getRequestCount() {
@@ -36,32 +34,34 @@ public class OpenAiCompatLlmService implements ILlmService {
 
     @Override
     public String chat(String prompt) {
-        return chat(llmProperties.getModel(), prompt).getText();
+        return chat(llmProperties.effectiveModel(), prompt).getText();
     }
 
     @Override
     public LlmReply chat(String model, String prompt) {
         if (!llmProperties.isConfigured()) {
-            // 断路:没配 key 走到这里属于编程错误(应由 RoutingLlmService 分流去 mock)
-            throw new BizException("LLM 网关未配置(LLM_BASE_URL/LLM_API_KEY 为空),拒绝外呼");
+            throw new BizException("本地 AI 中台未配置(AI_HUB_URL/AI_HUB_KEY 为空),拒绝外呼");
         }
+        llmProperties.assertHubCompliant();
         requestCount.incrementAndGet();
-        String url = llmProperties.getBaseUrl().replaceAll("/+$", "") + "/chat/completions";
+        String url = llmProperties.effectiveBaseUrl().replaceAll("/+$", "") + "/chat/completions";
+        String safePrompt = AiPiiSanitizer.sanitize(prompt);
         JSONObject body = new JSONObject();
-        body.set("model", model == null || model.isEmpty() ? llmProperties.getModel() : model);
+        String chosenModel = (model == null || model.isEmpty()) ? llmProperties.effectiveModel() : model;
+        body.set("model", (chosenModel == null || chosenModel.isEmpty()) ? "auto" : chosenModel);
         JSONArray messages = new JSONArray();
-        messages.add(new JSONObject().set("role", "user").set("content", prompt));
+        messages.add(new JSONObject().set("role", "user").set("content", safePrompt));
         body.set("messages", messages);
 
         long start = System.currentTimeMillis();
         try (HttpResponse resp = HttpRequest.post(url)
-                .header("Authorization", "Bearer " + llmProperties.getApiKey())
+                .header("Authorization", "Bearer " + llmProperties.effectiveApiKey())
                 .header("Content-Type", "application/json")
                 .body(body.toString())
                 .timeout(60_000)
                 .execute()) {
             if (!resp.isOk()) {
-                throw new BizException("LLM 网关返回 " + resp.getStatus() + ":" + abbreviate(resp.body()));
+                throw new BizException("AI 中台返回 " + resp.getStatus() + ":" + abbreviate(resp.body()));
             }
             JSONObject json = JSONUtil.parseObj(resp.body());
             String text = json.getJSONArray("choices")
@@ -71,40 +71,38 @@ public class OpenAiCompatLlmService implements ILlmService {
                     usage == null ? null : usage.getInt("prompt_tokens"),
                     usage == null ? null : usage.getInt("completion_tokens"),
                     "openai-compat");
-            log.info("[LLM] {} 调用成功,{}ms,tokens {}/{}", body.getStr("model"),
+            log.info("[AI-Hub] {} 调用成功,{}ms,tokens {}/{}", body.getStr("model"),
                     System.currentTimeMillis() - start, reply.getTokensIn(), reply.getTokensOut());
             return reply;
         }
     }
 
-    /**
-     * 视觉对话(接入点#2 凭证识别,Qwen-VL):OpenAI 兼容 vision 协议,图片走 base64 data URL。
-     * 同样受断路保护:未配置绝不外呼。
-     */
     public LlmReply chatVision(String model, String prompt, byte[] image, String mime) {
         if (!llmProperties.isConfigured()) {
-            throw new BizException("LLM 网关未配置,拒绝外呼(vision)");
+            throw new BizException("本地 AI 中台未配置,拒绝外呼(vision)");
         }
+        llmProperties.assertHubCompliant();
         requestCount.incrementAndGet();
-        String url = llmProperties.getBaseUrl().replaceAll("/+$", "") + "/chat/completions";
+        String url = llmProperties.effectiveBaseUrl().replaceAll("/+$", "") + "/chat/completions";
+        String safePrompt = AiPiiSanitizer.sanitize(prompt);
         String dataUrl = "data:" + mime + ";base64," + java.util.Base64.getEncoder().encodeToString(image);
         JSONArray content = new JSONArray();
-        content.add(new JSONObject().set("type", "text").set("text", prompt));
+        content.add(new JSONObject().set("type", "text").set("text", safePrompt));
         content.add(new JSONObject().set("type", "image_url")
                 .set("image_url", new JSONObject().set("url", dataUrl)));
         JSONArray visionMessages = new JSONArray();
         visionMessages.add(new JSONObject().set("role", "user").set("content", content));
         JSONObject body = new JSONObject()
-                .set("model", model)
+                .set("model", (model == null || model.isEmpty()) ? "auto" : model)
                 .set("messages", visionMessages);
         try (HttpResponse resp = HttpRequest.post(url)
-                .header("Authorization", "Bearer " + llmProperties.getApiKey())
+                .header("Authorization", "Bearer " + llmProperties.effectiveApiKey())
                 .header("Content-Type", "application/json")
                 .body(body.toString())
                 .timeout(120_000)
                 .execute()) {
             if (!resp.isOk()) {
-                throw new BizException("LLM vision 网关返回 " + resp.getStatus() + ":" + abbreviate(resp.body()));
+                throw new BizException("AI 中台 vision 返回 " + resp.getStatus() + ":" + abbreviate(resp.body()));
             }
             JSONObject json = JSONUtil.parseObj(resp.body());
             String text = json.getJSONArray("choices")

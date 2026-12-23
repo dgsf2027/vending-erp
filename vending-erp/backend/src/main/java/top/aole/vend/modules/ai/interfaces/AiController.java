@@ -8,6 +8,8 @@ import org.springframework.web.bind.annotation.*;
 import top.aole.vend.common.result.R;
 import top.aole.vend.modules.ai.domain.AiScenes;
 import top.aole.vend.modules.ai.domain.IPdcaDraftService;
+import top.aole.vend.modules.ai.service.AiGovernanceService;
+import top.aole.vend.modules.ai.service.AiHealthService;
 import top.aole.vend.modules.ai.service.AiModelRouteService;
 import top.aole.vend.modules.ai.service.AliasSuggestService;
 import top.aole.vend.modules.ai.service.AnomalyService;
@@ -40,6 +42,8 @@ public class AiController {
     private final NlQueryService nlQueryService;
     private final IPdcaDraftService pdcaDraftService;
     private final LlmTransparencyService transparencyService;
+    private final AiHealthService aiHealthService;
+    private final AiGovernanceService governanceService;
 
     // ============================== 设置中心:AI 模型配置 ==============================
 
@@ -154,5 +158,41 @@ public class AiController {
     @GetMapping("/transparency/{llmCallId}")
     public R<Map<String, Object>> transparency(@PathVariable Long llmCallId) {
         return R.ok(transparencyService.detail(llmCallId));
+    }
+
+    // ============================== 8200 中台探活 / 治理策略 / 推翻反馈 ==============================
+
+    @ApiOperation("本地 8200 AI 中台健康状态探活(online/degraded/mock)")
+    @GetMapping("/health")
+    public R<Map<String, Object>> health(@RequestParam(defaultValue = "false") boolean force) {
+        return R.ok(aiHealthService.status(force));
+    }
+
+    @ApiOperation("记录人工采纳/修改/推翻/撤销 AI 建议(30天超15%自动熔断)")
+    @PostMapping("/feedback")
+    public R<Map<String, Object>> feedback(@RequestBody AiGovernanceService.FeedbackReq req,
+                                           @RequestHeader(value = Operators.HEADER, required = false) String userName) {
+        return R.ok(governanceService.recordFeedback(req, Operators.resolve(userName)));
+    }
+
+    @ApiOperation("查看 AI 场景放权与自动熔断策略表")
+    @GetMapping("/policies")
+    public R<List<Map<String, Object>>> policies() {
+        return R.ok(governanceService.listPolicies());
+    }
+
+    @Data
+    public static class PolicyReq {
+        private String rolloutMode;
+    }
+
+    @ApiOperation("更新场景放权档位(OFF/SHADOW/ENABLED,仅老板角色)")
+    @PutMapping("/policies/{scene}")
+    public R<Object> updatePolicy(@PathVariable String scene,
+                                  @RequestBody PolicyReq req,
+                                  @RequestHeader(value = Operators.HEADER, required = false) String userName,
+                                  @RequestHeader(value = "X-User-Role", required = false) String role) {
+        return R.ok(governanceService.updatePolicy(scene, req == null ? null : req.getRolloutMode(),
+                Operators.resolve(userName), Operators.resolve(role)));
     }
 }

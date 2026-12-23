@@ -2,52 +2,72 @@
 import { computed } from 'vue'
 
 /**
- * 全站唯一「AI 输出为 mock」醒目徽标(七律#7 · M4-8 P2-6 统一整改)。
- * 目的:凡 AI 结论仍是 mock 占位(未接真模型)的地方,都挂一枚同款橙色实心徽标——
- *   不再只靠正文里的 [MOCK] 前缀,老板扫一眼就知道"这不是真 AI 算的"。
- * 判定优先级(任一命中即 mock;真 key 接入后所有信号翻转 → 徽标自动消失):
- *   ① 显式 mock 布尔(如月报 report.mock);
- *   ② 返回体 source 字段 === 'mock'(凭证识别 / 后端并行票统一加的 source);
- *   ③ model 字段以 mock 开头(网关 mock 断路时 model 记 "mock(路由目标)");
- *   ④ mode 字段含 mock(NL 查数「mock模板匹配」/ 别名「规则建议(mock断路)」);
- *   ⑤ 正文 text 含 [MOCK] 前缀(MockLlmService 兜底信号)。
- * 只要真 key 配好,source→真源、model→真模型、mode→真链路、text 去掉 [MOCK],徽标自动隐藏。
+ * 全站统一 AI 执行态诚实徽标(铁律6 降级态透明):
+ * 区分四种真实状态:
+ * - degraded: 8200 中台不可达/超时/校验回退 → 橙色「降级 · 本地规则兜底」
+ * - rule: 0ms 纯确定性规则直出 → 蓝色「规则直出 · 0ms」
+ * - mock: 开发未配中台占位 → 警告色「🧪 MOCK · 未接真AI」
+ * - online: 本地 8200 真中台成功 → 自动隐藏(不制造视觉噪音)
  */
 const props = defineProps<{
   mock?: boolean | null
+  degraded?: boolean | null
   source?: string | null
   model?: string | null
   mode?: string | null
   text?: string | null
 }>()
 
-const tip =
-  'AI 输出为 mock 占位(尚未接真模型)。数字仍由规则引擎算,AI 段只是开发期占位话术;' +
-  '设置中心配好 LLM key 后自动切真模型,本徽标随即消失。'
+const badge = computed(() => {
+  const m = (props.model ?? '').toLowerCase()
+  const md = (props.mode ?? '').toLowerCase()
+  const src = (props.source ?? '').toLowerCase()
 
-const isMock = computed(() => {
-  // 注意:Vue 会把「未传入的 Boolean prop」默认成 false,故不能用 mock===false 反推"非 mock"
-  // (否则 dashboard 等只传 model/text 的调用会被误判)。只让显式 true 强制显示,其余落到下方信号。
-  if (props.mock === true) return true
-  if (props.source != null && props.source !== '') return props.source.toLowerCase() === 'mock'
-  if (props.model != null && props.model !== '') return /^mock/i.test(props.model)
-  if (props.mode != null && props.mode !== '') return /mock/i.test(props.mode)
-  if (props.text != null && props.text !== '') return props.text.includes('[MOCK]')
-  return false
+  if (props.degraded === true || m.startsWith('degraded') || md.includes('fallback') || md.includes('降级') || src === 'rule_fallback') {
+    return {
+      type: 'warning' as const,
+      effect: 'plain' as const,
+      label: '🟠 降级 · 规则兜底',
+      tip: '本地 8200 AI 中台暂不可达或输出未过校验，已自动切回 0ms 确定性规则版，数字 100% 同源可用。',
+    }
+  }
+  if (m === 'rule-0ms' || src === 'rule-0ms' || md === 'rule-0ms') {
+    return {
+      type: 'info' as const,
+      effect: 'plain' as const,
+      label: '🔵 规则直出 · 0ms',
+      tip: '由本地确定性规则引擎 0ms 直出，不触发外部模型调用。',
+    }
+  }
+  if (
+    props.mock === true
+    || src === 'mock'
+    || m.startsWith('mock')
+    || md.includes('mock')
+    || (props.text != null && props.text.includes('[MOCK]'))
+  ) {
+    return {
+      type: 'warning' as const,
+      effect: 'dark' as const,
+      label: '🧪 MOCK · 未接真AI',
+      tip: '尚未配置本地 8200 中台(AI_HUB_URL/AI_HUB_KEY)，当前为开发期规则占位话术；配好中台后自动切真模型。',
+    }
+  }
+  return null
 })
 </script>
 
 <template>
   <el-tag
-    v-if="isMock"
-    type="warning"
+    v-if="badge"
+    :type="badge.type"
     size="small"
-    effect="dark"
+    :effect="badge.effect"
     class="mock-badge"
     round
-    :title="tip"
+    :title="badge.tip"
   >
-    🧪 MOCK · 未接真AI
+    {{ badge.label }}
   </el-tag>
 </template>
 

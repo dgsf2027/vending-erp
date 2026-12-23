@@ -20,7 +20,9 @@ import top.aole.vend.modules.purchase.interfaces.PurchaseController;
 import top.aole.vend.modules.purchase.mapper.PurchasePriceMapper;
 import top.aole.vend.modules.purchase.service.PurchaseOrderService;
 import top.aole.vend.modules.purchase.service.PurchaseReceiptExportService;
+import top.aole.vend.modules.purchase.service.PurchaseReceiptRestoreService;
 import top.aole.vend.modules.purchase.service.PurchaseReceiptService;
+import top.aole.vend.modules.report.service.ReportService;
 import top.aole.vend.modules.stock.service.StockService;
 
 import java.util.Collections;
@@ -48,7 +50,7 @@ class PurchaseReceiptDeleteTest {
     @ParameterizedTest @EnumSource(value=DocStatus.class,names={"DRAFT","PENDING_CONFIRM"})
     void unpostedReceiptIsVoidedWithAuditAndNoStockMovement(DocStatus status) {
         DocHead h=head(DocType.PURCHASE_IN,status);when(heads.selectById(1L)).thenReturn(h);
-        new PurchaseController(mock(PurchaseOrderService.class),receipts,mock(PurchaseReceiptExportService.class)).deleteReceipt(1L);
+        new PurchaseController(mock(PurchaseOrderService.class),receipts,mock(PurchaseReceiptExportService.class),mock(PurchaseReceiptRestoreService.class),mock(ReportService.class)).deleteReceipt(1L);
         assertEquals(DocStatus.VOID,h.getDocStatus());
         verify(heads).update(eq(h),any());
         verify(logs).recordJson(eq(0L),eq("作废"),eq("doc_head"),eq(1L),anyString(),anyString());

@@ -36,8 +36,8 @@ public class AiModelRouteService {
         if (StrUtil.isNotBlank(override)) {
             return override;
         }
-        if (StrUtil.isNotBlank(llmProperties.getModel())) {
-            return llmProperties.getModel();
+        if (StrUtil.isNotBlank(llmProperties.effectiveModel())) {
+            return llmProperties.effectiveModel();
         }
         return scene.getDefaultModel();
     }

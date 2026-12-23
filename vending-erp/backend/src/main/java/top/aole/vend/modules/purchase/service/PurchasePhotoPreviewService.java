@@ -12,7 +12,11 @@ import top.aole.vend.common.config.LlmProperties;
 import top.aole.vend.common.exception.BizException;
 import top.aole.vend.modules.ai.domain.AiScenes;
 import top.aole.vend.modules.ai.infrastructure.OpenAiCompatLlmService;
+import cn.hutool.crypto.digest.DigestUtil;
+import org.springframework.beans.factory.annotation.Autowired;
 import top.aole.vend.modules.ai.service.AiModelRouteService;
+import top.aole.vend.modules.ai.service.AiPromptGuard;
+import top.aole.vend.modules.ai.service.LlmGateway;
 import top.aole.vend.modules.basedata.domain.entity.Product;
 import top.aole.vend.modules.basedata.domain.entity.SkuAlias;
 import top.aole.vend.modules.basedata.domain.entity.Supplier;
@@ -38,7 +42,6 @@ import java.util.regex.Pattern;
 
 /** 拿货单照片只生成可修改的预览；建草稿和过账仍由原采购流程处理。 */
 @Service
-@RequiredArgsConstructor
 public class PurchasePhotoPreviewService {
     private static final long MAX_BYTES = 10L * 1024 * 1024;
     private static final BigDecimal CENT = new BigDecimal("0.01");
@@ -62,6 +65,27 @@ public class PurchasePhotoPreviewService {
     private final ProductMapper productMapper;
     private final SkuAliasMapper aliasMapper;
     private final SupplierMapper supplierMapper;
+    private final LlmGateway llmGateway;
+
+    public PurchasePhotoPreviewService(LlmProperties llmProperties, AiModelRouteService routeService,
+                                       OpenAiCompatLlmService vision, ProductMapper productMapper,
+                                       SkuAliasMapper aliasMapper, SupplierMapper supplierMapper) {
+        this(llmProperties, routeService, vision, productMapper, aliasMapper, supplierMapper, null);
+    }
+
+    @Autowired
+    public PurchasePhotoPreviewService(LlmProperties llmProperties, AiModelRouteService routeService,
+                                       OpenAiCompatLlmService vision, ProductMapper productMapper,
+                                       SkuAliasMapper aliasMapper, SupplierMapper supplierMapper,
+                                       LlmGateway llmGateway) {
+        this.llmProperties = llmProperties;
+        this.routeService = routeService;
+        this.vision = vision;
+        this.productMapper = productMapper;
+        this.aliasMapper = aliasMapper;
+        this.supplierMapper = supplierMapper;
+        this.llmGateway = llmGateway;
+    }
 
     @Data
     public static class Preview {
@@ -73,6 +97,10 @@ public class PurchasePhotoPreviewService {
         private BigDecimal calculatedTotal = BigDecimal.ZERO;
         private List<Line> rows = new ArrayList<>();
         private List<String> warnings = new ArrayList<>();
+        private Long llmCallId;
+        private boolean degraded;
+        private String degradedReason;
+        private String sourceMode = "ai-hub";
     }
 
     @Data
@@ -129,14 +157,34 @@ public class PurchasePhotoPreviewService {
             throw new BizException("图片识别尚未配置 AI 模型，请先用表格导入或手工录入；不会生成模拟采购数据");
         }
         String reply;
+        Long callId = null;
         try {
-            reply = vision.chatVision(routeService.resolve(AiScenes.OCR), PROMPT, bytes, mime).getText();
+            if (llmGateway != null) {
+                String hash = DigestUtil.sha256Hex(bytes);
+                LlmGateway.GatewayResult gw = llmGateway.invokeVision(LlmGateway.LlmTask.builder()
+                        .scene(AiScenes.PURCHASE_OCR)
+                        .sceneLabel("采购拿货单识图")
+                        .bizKey("photo:" + hash.substring(0, 16))
+                        .prompt(AiPromptGuard.DEFENSE_PREAMBLE + "\n" + PROMPT)
+                        .reasoning("经本地 8200 中台 vision 识别票面原文,不自行计算/改写单价与箱规;后由确定性后端重算与匹品。")
+                        .inputDigest(new JSONObject().set("fileName", file.getOriginalFilename()).set("bytes", bytes.length).set("sha256", hash.substring(0, 16)).toString())
+                        .confidence(new BigDecimal("0.85"))
+                        .confidenceSource("fixed")
+                        .promptFingerprint("purchase-photo-v2")
+                        .build(), bytes, mime, false);
+                reply = gw.getCall().getOutputText();
+                callId = gw.getCall().getId();
+            } else {
+                reply = vision.chatVision(routeService.resolve(AiScenes.PURCHASE_OCR), PROMPT, bytes, mime).getText();
+            }
         } catch (BizException ex) {
             throw ex;
         } catch (RuntimeException ex) {
             throw new BizException("图片识别服务暂不可用，请对照照片手工填写");
         }
-        return parseReply(reply);
+        Preview parsed = parseReply(reply);
+        parsed.setLlmCallId(callId);
+        return parsed;
     }
 
     Preview parseReply(String reply) {
