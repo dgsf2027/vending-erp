@@ -16,6 +16,7 @@ import {
 } from '@/api/basedata'
 import { useAppStore } from '@/stores/app'
 import DocDetailDrawer from '@/components/doc/DocDetailDrawer.vue'
+import EntityCheckupCard from '@/components/ai/EntityCheckupCard.vue'
 
 /**
  * 单品详情页(M1-9,对照 mockup p14「体检报告」,设计七律#3:任何名词都能点进去):
@@ -348,9 +349,9 @@ const events = computed(() => {
           </div>
         </div>
         <el-empty v-else description="暂无大事记" :image-size="50" />
-        <p class="mini" style="margin-top: 10px">
-          — AI 单品体检(结论 + 🔬 过程)随里程碑 4「AI 全家桶」点亮 —
-        </p>
+        <div v-if="data?.productId" style="margin-top: 12px">
+          <EntityCheckupCard kind="product" :entity-id="data.productId" />
+        </div>
       </div>
     </div>
 

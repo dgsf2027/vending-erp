@@ -158,6 +158,20 @@ export interface InsightResp {
 }
 
 
+
+export interface EntityCheckupResp {
+  title: string
+  dataAsOf?: string | null
+  sampleLow: boolean
+  sampleWarning?: string | null
+  summary: string
+  conclusions: ConclusionItem[]
+  evidenceMap: Record<string, EvidenceItem>
+  wechatScript?: string | null
+  llmCallId?: number | null
+  model?: string | null
+}
+
 export interface DecisionCardResp {
   title: string
   role: string
@@ -230,6 +244,16 @@ export const aiApi = {
   // P1-1 2 分钟决策卡
   decisionCard: (scope: 'dashboard' | 'bi', month?: string, force = false): Promise<DecisionCardResp> =>
     request.get(`/v1/ai/decision-card/${scope}`, { params: { month: month || undefined, force } }),
+
+  // P2-1 实体 AI 体检 + #8 选品 + #10 议价
+  checkupProduct: (id: number, force = false): Promise<EntityCheckupResp> =>
+    request.get(`/v1/ai/checkup/product/${id}`, { params: { force } }),
+  checkupMachine: (id: number, force = false): Promise<EntityCheckupResp> =>
+    request.get(`/v1/ai/checkup/machine/${id}`, { params: { force } }),
+  checkupStaff: (name: string, force = false): Promise<EntityCheckupResp> =>
+    request.get(`/v1/ai/checkup/staff/${encodeURIComponent(name)}`, { params: { force } }),
+  bargainSupplier: (id: number, force = false): Promise<EntityCheckupResp> =>
+    request.get(`/v1/ai/bargain/supplier/${id}`, { params: { force } }),
 
   // #6 NL 查数
   nlQuery: (q: string, force = false): Promise<NlQueryResult> =>

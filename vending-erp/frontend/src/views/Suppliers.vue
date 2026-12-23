@@ -9,6 +9,7 @@ import {
 } from '@/api/settle'
 import { listAccounts, uploadAttachment, type AccountRow } from '@/api/money'
 import VoucherTopFlipBar from '@/components/money/VoucherTopFlipBar.vue'
+import EntityCheckupCard from '@/components/ai/EntityCheckupCard.vue'
 
 /**
  * 供应商往来页(M3-2,对照 mockup p8):跟谁拿货、什么价、欠多少、结了没。
@@ -373,6 +374,7 @@ function exportStatement() {
 
     <!-- 选中供应商详情:结算单链 / 付款记录 / 待抵扣 / 对账单 -->
     <template v-if="selected">
+      <EntityCheckupCard kind="supplier" :entity-id="selected.supplierId" />
       <el-card shadow="never" class="mb-12" v-loading="detailLoading">
         <h3 class="card-h">
           🧾 {{ selected.supplierName }} · 结算单链

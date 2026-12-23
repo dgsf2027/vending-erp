@@ -5,6 +5,7 @@ import { reportApi, type MachineOverviewResp, type SlotRow } from '@/api/report'
 import { pageOpLogs, type OpLog } from '@/api/basedata'
 import { useAppStore } from '@/stores/app'
 import DocDetailDrawer from '@/components/doc/DocDetailDrawer.vue'
+import EntityCheckupCard from '@/components/ai/EntityCheckupCard.vue'
 
 /**
  * 机器详情页(M1-9,对照 mockup p15,设计七律#3:任何名词都能点进去):
@@ -175,6 +176,8 @@ function openDocDrawer(docId: number) {
         <span class="mini">转移单唯一生产者 = 后台导入</span>
       </div>
     </div>
+
+    <EntityCheckupCard v-if="data?.machineId" kind="machine" :entity-id="data.machineId" />
 
     <div class="two-col" v-if="data">
       <!-- 左:销售走势 + TOP SKU -->

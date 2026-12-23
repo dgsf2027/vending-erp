@@ -15,6 +15,7 @@ import top.aole.vend.modules.ai.service.AliasSuggestService;
 import top.aole.vend.modules.ai.service.AnomalyService;
 import top.aole.vend.modules.ai.service.CredentialOcrService;
 import top.aole.vend.modules.ai.service.DashboardDecisionService;
+import top.aole.vend.modules.ai.service.EntityCheckupService;
 import top.aole.vend.modules.ai.service.InsightService;
 import top.aole.vend.modules.ai.service.LlmTransparencyService;
 import top.aole.vend.modules.ai.service.NlQueryService;
@@ -46,6 +47,7 @@ public class AiController {
     private final AiHealthService aiHealthService;
     private final AiGovernanceService governanceService;
     private final DashboardDecisionService dashboardDecisionService;
+    private final EntityCheckupService entityCheckupService;
 
     // ============================== 设置中心:AI 模型配置 ==============================
 
@@ -221,5 +223,44 @@ public class AiController {
                                   @RequestHeader(value = "X-User-Role", required = false) String role) {
         return R.ok(governanceService.updatePolicy(scene, req == null ? null : req.getRolloutMode(),
                 Operators.resolve(userName), Operators.resolve(role)));
+    }
+
+    // ============================== P2-1 三大实体 AI 体检 + #8 选品 + #10 议价 ==============================
+
+    @ApiOperation("P2-1 单品 AI 体检(非老板/财务自动隐藏成本与毛利)")
+    @GetMapping("/checkup/product/{id}")
+    public R<Map<String, Object>> checkupProduct(
+            @PathVariable Long id,
+            @RequestParam(defaultValue = "false") boolean force,
+            @RequestHeader(value = "X-User-Role", required = false) String userRole) {
+        return R.ok(entityCheckupService.productCheckup(id, userRole, force));
+    }
+
+    @ApiOperation("P2-1 机器 AI 体检 + #8 货道选品腾挪建议")
+    @GetMapping("/checkup/machine/{id}")
+    public R<Map<String, Object>> checkupMachine(
+            @PathVariable Long id,
+            @RequestParam(defaultValue = "false") boolean force,
+            @RequestHeader(value = "X-User-Role", required = false) String userRole) {
+        return R.ok(entityCheckupService.machineCheckup(id, userRole, force));
+    }
+
+    @ApiOperation("P2-1 员工 AI 工作负荷画像(强权限围栏: 仅老板或本人可查,他人403)")
+    @GetMapping("/checkup/staff/{name}")
+    public R<Map<String, Object>> checkupStaff(
+            @PathVariable String name,
+            @RequestParam(defaultValue = "false") boolean force,
+            @RequestHeader(value = Operators.HEADER, required = false) String userName,
+            @RequestHeader(value = "X-User-Role", required = false) String userRole) {
+        return R.ok(entityCheckupService.staffCheckup(name, Operators.resolve(userName), userRole, force));
+    }
+
+    @ApiOperation("P2-1 #10 供应商议价参谋(限老板/财务,非财务403)")
+    @GetMapping("/bargain/supplier/{id}")
+    public R<Map<String, Object>> bargainSupplier(
+            @PathVariable Long id,
+            @RequestParam(defaultValue = "false") boolean force,
+            @RequestHeader(value = "X-User-Role", required = false) String userRole) {
+        return R.ok(entityCheckupService.supplierBargain(id, userRole, force));
     }
 }
