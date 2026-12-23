@@ -41,7 +41,7 @@ public class ReplenishConfigController {
                                    @RequestHeader(value = Operators.HEADER, required = false) String userName,
                                    @RequestHeader(value = "X-User-Role", required = false) String userRole) {
         if (!AiRoleGuard.isBoss(userRole)) {
-            throw new BizException("仅老板角色可修改补货参数");
+            throw new BizException(403, "仅老板角色可修改补货参数");
         }
         return R.ok(configService.save(config, Operators.resolve(userName)));
     }
@@ -52,7 +52,7 @@ public class ReplenishConfigController {
                                   @RequestHeader(value = Operators.HEADER, required = false) String userName,
                                   @RequestHeader(value = "X-User-Role", required = false) String userRole) {
         if (!AiRoleGuard.isBoss(userRole)) {
-            throw new BizException("仅老板角色可删除补货参数覆盖行");
+            throw new BizException(403, "仅老板角色可删除补货参数覆盖行");
         }
         configService.deleteOverride(id, Operators.resolve(userName));
         return R.ok();

@@ -62,7 +62,7 @@ public class ImportFixService {
                     LlmGateway.GatewayResult rec = llmGateway.record(LlmGateway.LlmTask.builder()
                             .scene(AiScenes.IMPORT_FIX)
                             .sceneLabel("导入自愈(模板记忆):" + ctx.getFileType())
-                            .bizKey("mem:" + bizKey(ctx))
+                            .bizKey("mem:" + ctx.getFileType() + ":" + headerMd5(ctx))
                             .prompt("memory-hit:" + headerMd5(ctx))
                             .reasoning("0ms 命中历史已确认表头指纹(" + mem.getHitCount() + "次),免调大模型")
                             .inputDigest(inputDigest(ctx))

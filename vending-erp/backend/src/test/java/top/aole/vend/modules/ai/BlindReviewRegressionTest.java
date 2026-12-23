@@ -13,6 +13,8 @@ import top.aole.vend.common.exception.BizException;
 import top.aole.vend.modules.ai.domain.AiScenes;
 import top.aole.vend.modules.ai.domain.LlmReply;
 import top.aole.vend.modules.ai.service.AiConfigAssistService;
+import top.aole.vend.modules.ai.service.AiGovernanceService;
+import top.aole.vend.modules.ai.domain.entity.AiPolicy;
 import top.aole.vend.modules.ai.service.AiRoleGuard;
 import top.aole.vend.modules.ai.service.AnomalyService;
 import top.aole.vend.modules.ai.service.LlmGateway;
@@ -54,6 +56,7 @@ class BlindReviewRegressionTest {
     @Autowired private LlmGateway llmGateway;
     @Autowired private AnomalyService anomalyService;
     @Autowired private AiConfigAssistService configAssistService;
+    @Autowired private AiGovernanceService governanceService;
     @Autowired private SupplierMapper supplierMapper;
     @Autowired private ProductMapper productMapper;
 
@@ -79,12 +82,12 @@ class BlindReviewRegressionTest {
         mvc.perform(get("/v1/ai/nl-query").param("q", "本月毛利")
                         .header("Authorization", "Bearer " + repToken))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.code").value(500));
+                .andExpect(jsonPath("$.code").value(403));
 
         mvc.perform(get("/v1/ai/insight/money-overview")
                         .header("Authorization", "Bearer " + repToken))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.code").value(500));
+                .andExpect(jsonPath("$.code").value(403));
 
         mvc.perform(get("/v1/ai/insight/money-overview")
                         .header("Authorization", "Bearer " + bossToken))
@@ -130,6 +133,12 @@ class BlindReviewRegressionTest {
                 "SELECT * FROM v_ai_loss LIMIT 1, 99999", "老板"));
         assertThrows(BizException.class, () -> nlQueryService.enforceSafety(
                 "SELECT * FROM v_ai_month_gross", ""));
+        assertThrows(BizException.class, () -> nlQueryService.enforceSafety(
+                "SELECT * FROM v_ai_loss STRAIGHT_JOIN yc_vend_auth_user ON 1=1 LIMIT 10", "老板"));
+        assertThrows(BizException.class, () -> nlQueryService.enforceSafety(
+                "SELECT * FROM v_ai_loss JOIN(yc_vend_auth_user) ON 1=1 LIMIT 10", "老板"));
+        assertThrows(BizException.class, () -> nlQueryService.enforceSafety(
+                "SELECT u.* FROM v_ai_loss JOIN v_ai_loss a ON 1=1, yc_vend_auth_user u LIMIT 10", "老板"));
         String safe = nlQueryService.enforceSafety("SELECT 月份, 原因 FROM v_ai_loss LIMIT 50", "补货员");
         assertTrue(safe.contains("LIMIT 50"));
     }
@@ -190,5 +199,41 @@ class BlindReviewRegressionTest {
         // 合法盘点原因常量验证
         assertTrue(StocktakeItem.VALID_REASONS.contains(StocktakeItem.REASON_INPUT_ERROR));
         assertTrue(StocktakeItem.VALID_REASONS.contains(StocktakeItem.REASON_COUNT_ERROR));
+    }
+
+    @Test
+    void round2_governanceReEnableClearsTripAndResetsWindowAndConfigCacheIsolatedByRole() {
+        // 1. 触发熔断后再重新开启 ENABLED, 必须清空 tripReason 并重置统计窗口不立刻二次熔断
+        governanceService.updatePolicy("alias_auto_bind", AiPolicy.MODE_ENABLED, "boss", "老板");
+        for (int i = 0; i < 5; i++) {
+            AiGovernanceService.FeedbackReq req = new AiGovernanceService.FeedbackReq();
+            req.setScene("alias_auto_bind");
+            req.setActionType("OVERRIDE");
+            req.setReasonNote("test-" + i);
+            governanceService.recordFeedback(req, "boss");
+        }
+        AiPolicy tripped = governanceService.findPolicy("alias_auto_bind");
+        assertEquals(AiPolicy.MODE_SHADOW, tripped.getRolloutMode());
+        assertNotNull(tripped.getTrippedAt());
+
+        try { Thread.sleep(1100L); } catch (InterruptedException ignored) {}
+        governanceService.updatePolicy("alias_auto_bind", AiPolicy.MODE_ENABLED, "boss", "老板");
+        AiPolicy reopened = governanceService.findPolicy("alias_auto_bind");
+        assertEquals(AiPolicy.MODE_ENABLED, reopened.getRolloutMode());
+        assertNull(reopened.getTripReason());
+        assertTrue(reopened.getUpdateTime().isAfter(reopened.getTrippedAt()));
+
+        AiGovernanceService.FeedbackReq okFb = new AiGovernanceService.FeedbackReq();
+        okFb.setScene("alias_auto_bind");
+        okFb.setActionType("ACCEPT");
+        Map<String, Object> fbRes = governanceService.recordFeedback(okFb, "boss");
+        assertEquals(false, fbRes.get("circuitBreakerTripped"));
+
+        // 2. 跨角色 24h 缓存隔离: 老板先跑同一预设, 补货员再跑同一预设绝不能收到老板的 ¥ 资金摘要
+        Map<String, Object> bossSim = configAssistService.simulateReplenishConfig("把全局目标天数改为12天", "老板", false);
+        assertTrue(String.valueOf(bossSim.get("explain")).contains("¥"));
+        Map<String, Object> repSim = configAssistService.simulateReplenishConfig("把全局目标天数改为12天", "补货员", false);
+        assertFalse(String.valueOf(repSim.get("explain")).contains("¥"));
+        assertFalse(repSim.containsKey("beforeCapital"));
     }
 }

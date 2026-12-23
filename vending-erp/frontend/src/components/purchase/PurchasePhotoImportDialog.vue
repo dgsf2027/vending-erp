@@ -373,8 +373,8 @@ function apply() {
       <span class="mini">自动匹配商品 → 统一设置单位 → 核对后生成草稿</span>
       <el-button v-if="imageUrl" link type="primary" @click="showOriginal = !showOriginal">{{ showOriginal ? '收起原图' : '展开原图' }}</el-button>
     </div>
-    <div v-if="imageUrl" class="photo-layout" :class="{ 'photo-layout-wide': !showOriginal }">
-      <div v-show="showOriginal" class="photo-original">
+    <div v-if="imageUrl || preview || manualMode" class="photo-layout" :class="{ 'photo-layout-wide': !imageUrl || !showOriginal }">
+      <div v-if="imageUrl" v-show="showOriginal" class="photo-original">
         <div class="photo-original-title">原始单据 <span>{{ fileName }}</span></div>
         <img :src="imageUrl" alt="原始拿货单照片" />
       </div>
@@ -504,7 +504,7 @@ function apply() {
     </div>
     <template #footer>
       <div class="photo-footer">
-        <span class="mini">{{ unresolved.length ? `还有 ${unresolved.length} 行需要补齐` : !supplierId || !bizDate ? '请选择供应商和入库日期' : reviewNeeded && !acknowledged ? '核对完成后，勾选整单确认即可继续' : '生成草稿后确认入库，库存才会更新' }}</span>
+        <span class="mini">{{ unresolved.length ? `还有 ${unresolved.length} 行需要补齐` : !supplierId || !bizDate ? '请选择供应商和入库日期' : hasHardStop && !hardStopAck ? '请先勾选上方 T3 高危预警二次确认' : reviewNeeded && !acknowledged ? '核对完成后，勾选整单确认即可继续' : '生成草稿后确认入库，库存才会更新' }}</span>
         <div><el-button @click="emit('update:modelValue', false)">取消</el-button><el-button type="primary" :disabled="!canApply || busy" @click="apply">生成入库草稿</el-button></div>
       </div>
     </template>

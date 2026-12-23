@@ -168,7 +168,7 @@ async function revokeAuto(row: AliasPending) {
         🤖 生成归集建议
       </el-button>
       <el-button
-        v-if="highConfBarcodeRows.length"
+        v-if="statusFilter === '待绑定' && highConfBarcodeRows.length"
         size="small"
         type="success"
         plain

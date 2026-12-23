@@ -44,16 +44,17 @@ public class NlQueryService {
     private static final int MAX_LIMIT = 200;
     private static final Pattern FORBIDDEN = Pattern.compile(
             "\\b(insert|update|delete|drop|alter|create|truncate|replace|grant|revoke|call|merge|into|outfile|dumpfile|load_file"
-                    + "|union|intersect|except|sleep|benchmark|extractvalue|updatexml|handler"
+                    + "|union|intersect|except|straight_join|sleep|benchmark|extractvalue|updatexml|handler"
                     + "|information_schema|performance_schema|mysql|sys|show|describe|explain|with|offset)\\b",
             Pattern.CASE_INSENSITIVE);
     private static final Pattern SELECT_KW = Pattern.compile("\\bselect\\b", Pattern.CASE_INSENSITIVE);
     private static final Pattern LOCK_READ = Pattern.compile("\\b(for\\s+update|lock\\s+in\\s+share\\s+mode)\\b", Pattern.CASE_INSENSITIVE);
     private static final Pattern LIMIT_COMMA = Pattern.compile("\\blimit\\s+\\d+\\s*,", Pattern.CASE_INSENSITIVE);
     private static final Pattern FROM_OR_JOIN_NEXT = Pattern.compile(
-            "\\b(?:from|join)\\s+([^\\s,;()]+|\\()", Pattern.CASE_INSENSITIVE);
+            "\\b(?:from|join)\\s*([^\\s,;()]+|\\()", Pattern.CASE_INSENSITIVE);
+    // 覆盖整个表引用段(含所有 JOIN 之后),不提前在 \bjoin\b 截断,彻底拦截 JOIN 后再写逗号连表
     private static final Pattern FROM_CLAUSE = Pattern.compile(
-            "\\bfrom\\b(.*?)(?=\\bwhere\\b|\\bgroup\\b|\\bhaving\\b|\\border\\b|\\blimit\\b|\\bunion\\b|\\bjoin\\b|$)",
+            "\\bfrom\\b(.*?)(?=\\bwhere\\b|\\bgroup\\b|\\bhaving\\b|\\border\\b|\\blimit\\b|$)",
             Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
 
     private final JdbcTemplate jdbcTemplate;
@@ -113,7 +114,7 @@ public class NlQueryService {
         // 若非老板/财务直接明确问毛利或资金流水,直接明确给出权限边界提示而非误导
         if (!isFinanceOrBoss(effectiveRole)
                 && (cleanNl.contains("毛利") || cleanNl.contains("利润") || cleanNl.contains("资金") || cleanNl.contains("现金流水"))) {
-            throw new BizException("当前角色(" + effectiveRole + ")仅支持查询日销、库存与损耗视图，毛利与资金流水仅限老板/财务查看");
+            throw new BizException(403, "当前角色(" + effectiveRole + ")仅支持查询日销、库存与损耗视图，毛利与资金流水仅限老板/财务查看");
         }
 
         Match match = matchBest(cleanNl, allowedViews);

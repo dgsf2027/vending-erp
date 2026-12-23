@@ -2,6 +2,7 @@ package top.aole.vend.modules.ai.service;
 
 import cn.hutool.core.util.StrUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -196,12 +197,22 @@ public class AiGovernanceService {
             p.setUpdatedBy(operator);
             policyMapper.insert(p);
         } else {
+            LocalDateTime now = LocalDateTime.now();
             p.setRolloutMode(mode);
             if (!AiPolicy.MODE_SHADOW.equals(mode)) {
                 p.setTripReason(null);
             }
             p.setUpdatedBy(operator);
-            policyMapper.updateById(p);
+            p.setUpdateTime(now);
+            LambdaUpdateWrapper<AiPolicy> uw = new LambdaUpdateWrapper<AiPolicy>()
+                    .eq(AiPolicy::getId, p.getId())
+                    .set(AiPolicy::getRolloutMode, mode)
+                    .set(AiPolicy::getUpdatedBy, operator)
+                    .set(AiPolicy::getUpdateTime, now);
+            if (!AiPolicy.MODE_SHADOW.equals(mode)) {
+                uw.set(AiPolicy::getTripReason, null);
+            }
+            policyMapper.update(null, uw);
         }
         opLogService.record(operator, "修改AI放权策略", "ai_policy", p.getId(),
                 scene + "=" + before, scene + "=" + mode);

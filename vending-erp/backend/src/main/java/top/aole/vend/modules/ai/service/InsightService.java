@@ -59,7 +59,7 @@ public class InsightService {
                 || SCENE_SETTLEMENT.equals(subScene)
                 || SCENE_ASSET.equals(subScene);
         if (isFinanceScene && !AiRoleGuard.isFinanceOrBoss(role)) {
-            throw new BizException("权限不足:仅老板或财务可查看资金/结算/资产 AI 经营洞察");
+            throw new BizException(403, "权限不足:仅老板或财务可查看资金/结算/资产 AI 经营洞察");
         }
         Digest digest;
         switch (subScene) {

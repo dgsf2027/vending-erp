@@ -101,14 +101,45 @@ async function runQuickAdjust() {
   }
 }
 
-async function openDetail(row: PrekitTicketRow | { id: number }) {
+const dirtyQtyItems = computed(() => {
+  if (!detail.value) return []
+  return detail.value.items.filter(
+    (it) => qtyEdit[it.id] != null && Number(qtyEdit[it.id]) > 0 && Number(qtyEdit[it.id]) !== Number(it.qtyPlanned),
+  )
+})
+const savingQuickAdj = ref(false)
+
+async function saveDirtyQtys(showToast = true) {
+  const dirty = dirtyQtyItems.value
+  if (!dirty.length || !detail.value) return
+  savingQuickAdj.value = true
+  try {
+    for (const item of dirty) {
+      await updateItemQty(item.id, Number(qtyEdit[item.id]))
+    }
+    if (showToast) {
+      ElMessage.success(`已保存 ${dirty.length} 项快调带出量草稿(op_log 留痕)`)
+    }
+    await openDetail({ id: detail.value.ticket.id }, true)
+    await load()
+  } catch (e: unknown) {
+    ElMessage.error((e as Error)?.message || '保存带出量失败')
+    throw e
+  } finally {
+    savingQuickAdj.value = false
+  }
+}
+
+async function openDetail(row: PrekitTicketRow | { id: number }, preserveTouched = false) {
   detailVisible.value = true
   detailLoading.value = true
   try {
     detail.value = await ticketDetail(row.id)
     for (const item of detail.value.items) qtyEdit[item.id] = Number(item.qtyPlanned)
-    touchedItems.value = new Set()
-    quickAdjustText.value = ''
+    if (!preserveTouched) {
+      touchedItems.value = new Set()
+      quickAdjustText.value = ''
+    }
     loadPacked(row.id)
   } finally {
     detailLoading.value = false
@@ -143,7 +174,7 @@ async function saveQty(item: PrekitItemRow) {
   touchedItems.value.add(item.id)
   await updateItemQty(item.id, v)
   ElMessage.success(`「${item.productName}」带出量已改为 ${v}(op_log 留痕)`)
-  await openDetail({ id: item.ticketId })
+  await openDetail({ id: item.ticketId }, true)
   await load()
 }
 
@@ -154,6 +185,9 @@ async function doExecute(id: number, ticketNo: string) {
     { confirmButtonText: '已装箱出发', cancelButtonText: '再想想', type: 'warning' },
   )
   try {
+    if (detail.value && detail.value.ticket.id === id && dirtyQtyItems.value.length > 0) {
+      await saveDirtyQtys(false)
+    }
     await executeTicket(id)
   } catch (e) {
     // 断网:入离线队列,恢复后自动重传(顶部黄条提示)
@@ -515,6 +549,15 @@ async function submitManual() {
             />
             <el-button size="small" type="primary" :loading="quickAdjustLoading" @click="runQuickAdjust">
               ⚡ 快调带出量草稿
+            </el-button>
+            <el-button
+              v-if="dirtyQtyItems.length > 0"
+              size="small"
+              type="success"
+              :loading="savingQuickAdj"
+              @click="saveDirtyQtys(true)"
+            >
+              💾 保存快调 ({{ dirtyQtyItems.length }}项)
             </el-button>
           </div>
           <!-- 手机装箱清单卡(M2-5):SKU 大字 + 带出量大字 + 已装箱大勾选(本机存进度) -->

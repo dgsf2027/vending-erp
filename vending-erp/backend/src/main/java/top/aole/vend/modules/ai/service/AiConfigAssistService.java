@@ -1,6 +1,7 @@
 package top.aole.vend.modules.ai.service;
 
 import cn.hutool.core.util.StrUtil;
+import cn.hutool.crypto.digest.DigestUtil;
 import cn.hutool.json.JSONUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import lombok.RequiredArgsConstructor;
@@ -228,13 +229,16 @@ public class AiConfigAssistService {
             capitalDeltaPct = BigDecimal.ZERO;
         }
 
+        boolean canSeeFinance = AiRoleGuard.isFinanceOrBoss(userRole);
         List<String> hardStops = new ArrayList<>();
         if (isGlobal) hardStops.add("本次修改涉及【全局默认参数】，影响全仓未覆盖 SKU，须二次确认");
         if (affected.size() > 5) hardStops.add("影响 SKU 数量达 " + affected.size() + " 个(>5)，须人工核对试算明细");
-        if (capitalDeltaPct.compareTo(new BigDecimal("30")) > 0) hardStops.add("预计备货资金增幅 +" + capitalDeltaPct + "% (>30% 阈值)，触发 T3 高危硬停");
+        if (capitalDeltaPct.compareTo(new BigDecimal("30")) > 0) {
+            hardStops.add(canSeeFinance
+                    ? ("预计备货资金增幅 +" + capitalDeltaPct + "% (>30% 阈值)，触发 T3 高危硬停")
+                    : "预计备货资金增幅超过 30% 阈值，触发 T3 高危硬停（具体金额限老板/财务可见）");
+        }
         if (targetSvc.compareTo(new BigDecimal("0.99")) >= 0 || targetR > 30) hardStops.add("参数触及极端边界(服务水平≥99% 或 周期>30天)");
-
-        boolean canSeeFinance = AiRoleGuard.isFinanceOrBoss(userRole);
         if (!canSeeFinance) {
             for (Map<String, Object> row : skuDiffs) {
                 row.remove("备货额变化");
@@ -265,7 +269,7 @@ public class AiConfigAssistService {
             LlmGateway.GatewayResult gw = llmGateway.invoke(LlmGateway.LlmTask.builder()
                     .scene(AiScenes.CONFIG_ASSIST)
                     .sceneLabel("补货参数大白话试算")
-                    .bizKey("cfg-sim:" + text.hashCode())
+                    .bizKey("cfg-sim:" + (canSeeFinance ? "fin:" : "ops:") + DigestUtil.sha256Hex(text).substring(0, 16))
                     .prompt(AiPromptGuard.DEFENSE_PREAMBLE + "\n请用一句话客观说明本次补货参数调整的资金与备货影响(严禁改动任何数字):\n"
                             + AiPromptGuard.wrapUntrusted("sim_summary", ruleExplain))
                     .reasoning("0ms 参数区间校验 + ReplenishCalc 确定性只读试算")

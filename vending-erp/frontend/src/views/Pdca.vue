@@ -158,6 +158,8 @@ const metricPreview = ref<MetricValue | null>(null)
 const selectedMetric = computed(() => metrics.value.find((m) => m.key === form.metricKey))
 
 function openCreate() {
+  draftSeq++
+  measureTouched.value = false
   editingId.value = null
   Object.assign(form, {
     sourceScene: '盘点',
@@ -178,6 +180,8 @@ function openCreate() {
   dialogVisible.value = true
 }
 function openEdit(row: ItemRow) {
+  draftSeq++
+  measureTouched.value = false
   editingId.value = row.id
   Object.assign(form, {
     sourceScene: row.sourceScene,
@@ -233,6 +237,7 @@ const nlDrafting = ref(false)
 const measureTouched = ref(false)
 let draftSeq = 0
 async function runNlPdcaDraft() {
+  draftSeq++
   if (!nlDraftText.value.trim()) {
     ElMessage.warning('请输入要改进的问题，如“2号机老吞货，两周内损耗压到30元以下”')
     return

@@ -4,6 +4,7 @@ import cn.hutool.core.util.StrUtil;
 import cn.hutool.json.JSONObject;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import top.aole.vend.common.exception.BizException;
@@ -28,6 +29,7 @@ import java.util.Map;
  * 2. 盘差超阈:近30天已完成盘点单,差异金额合计 |Σ| > ¥50(与盘点老板确认阈值同一把尺子)
  * 3. 结算差异:结算单 差异挂起 或 |差异①|+|差异②| > ¥10
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class AnomalyService {
@@ -247,7 +249,7 @@ public class AnomalyService {
                 a.getMetrics().putAll(r);
                 out.add(a);
             }
-        } catch (RuntimeException ignore) {}
+        } catch (RuntimeException ex) { log.warn("[AnomalyService] 规则侦测降级跳过: {}", ex.getMessage()); }
     }
 
     // ============================== 规则 5:近 60 天进价环比暴涨 >20% (P1-1) ==============================
@@ -284,7 +286,7 @@ public class AnomalyService {
                 a.getMetrics().put("surgePct", pct);
                 out.add(a);
             }
-        } catch (RuntimeException ignore) {}
+        } catch (RuntimeException ex) { log.warn("[AnomalyService] 规则侦测降级跳过: {}", ex.getMessage()); }
     }
 
     // ============================== 规则 6:预估 24h 内售罄高周转品 (P1-1) ==============================
@@ -311,7 +313,7 @@ public class AnomalyService {
                 a.getMetrics().putAll(r);
                 out.add(a);
             }
-        } catch (RuntimeException ignore) {}
+        } catch (RuntimeException ex) { log.warn("[AnomalyService] 规则侦测降级跳过: {}", ex.getMessage()); }
     }
 
     // ============================== 置信分真算(偏离度) ==============================

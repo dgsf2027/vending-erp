@@ -304,7 +304,7 @@ public class CredentialOcrService {
                         .fallbackText("")
                         .build(), fileBytes, mime, false);
                 resp.setLlmCallId(gw.getCall().getId());
-                if ("degraded".equals(gw.getCall().getModel()) || StrUtil.isBlank(gw.getCall().getOutputText())) {
+                if (gw.isDegraded() || StrUtil.isBlank(gw.getCall().getOutputText())) {
                     resp.setDegraded(true);
                     resp.setSourceMode("degraded");
                     resp.setDegradedReason("AI 识单暂不可用，已切换「对照原图手填」模式，凭证附件已自动挂好");
@@ -369,8 +369,8 @@ public class CredentialOcrService {
         }
         String op = StrUtil.blankToDefault(operator, "未知操作人");
         if (StrUtil.isNotBlank(tv.getUploader()) && !"未知操作人".equals(tv.getUploader())
-                && !"未知操作人".equals(op) && !tv.getUploader().equals(op)) {
-            throw new BizException("暂存凭证归属校验失败:只能由上传人本人绑定");
+                && !tv.getUploader().equals(op)) {
+            throw new BizException(403, "暂存凭证归属校验失败:只能由上传人本人绑定");
         }
         Long attId = attachmentService.upload(refType, refId, attType, tv.getFileName(), tv.getContent(), userId, operator);
         if (StrUtil.isNotBlank(tv.getSha256())) {
