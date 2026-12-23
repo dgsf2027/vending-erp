@@ -145,6 +145,16 @@ class BlindReviewRegressionTest {
                 "SELECT g.* FROM v_ai_loss JOIN v_ai_loss a ON 'limit'='limit', v_ai_month_gross g LIMIT 10", "补货员"));
         assertThrows(BizException.class, () -> nlQueryService.enforceSafety(
                 "SELECT * FROM v_ai_loss WHERE 原因='unclosed", "老板"));
+        assertThrows(BizException.class, () -> nlQueryService.enforceSafety(
+                "SELECT * FROM v_ai_loss WHERE EXISTS (TABLE yc_vend_auth_user) LIMIT 1", "补货员"));
+        assertThrows(BizException.class, () -> nlQueryService.enforceSafety(
+                "SELECT * FROM v_ai_loss WHERE ('2026-12','1号机',0,0,1000) < (TABLE v_ai_month_gross ORDER BY 月份 DESC LIMIT 1) LIMIT 1", "补货员"));
+        assertThrows(BizException.class, () -> nlQueryService.enforceSafety(
+                "SELECT u.* FROM v_ai_loss 表where, yc_vend_auth_user u LIMIT 10", "补货员"));
+        assertThrows(BizException.class, () -> nlQueryService.enforceSafety(
+                "SELECT @@version FROM v_ai_loss LIMIT 1", "老板"));
+        String cappedHuge = nlQueryService.enforceSafety("SELECT\n月份, 原因 FROM v_ai_loss LIMIT 99999999999999", "补货员");
+        assertTrue(cappedHuge.endsWith("LIMIT 200"));
         String safe = nlQueryService.enforceSafety("SELECT 月份, 原因 FROM v_ai_loss LIMIT 50", "补货员");
         assertTrue(safe.contains("LIMIT 50"));
     }

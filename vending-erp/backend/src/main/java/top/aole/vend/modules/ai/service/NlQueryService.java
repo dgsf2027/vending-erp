@@ -42,23 +42,29 @@ public class NlQueryService {
             "v_ai_machine_daily_sales", "v_ai_stock_current", "v_ai_loss");
 
     private static final int MAX_LIMIT = 200;
+    private static final int SQL_FLAGS = Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CHARACTER_CLASS;
     private static final Pattern FORBIDDEN = Pattern.compile(
             "\\b(insert|update|delete|drop|alter|create|truncate|replace|grant|revoke|call|merge|into|outfile|dumpfile|load_file"
-                    + "|union|intersect|except|join|straight_join|lateral|sleep|benchmark|extractvalue|updatexml|handler"
-                    + "|information_schema|performance_schema|mysql|sys|show|describe|explain|with|offset)\\b",
-            Pattern.CASE_INSENSITIVE);
-    private static final Pattern SELECT_KW = Pattern.compile("\\bselect\\b", Pattern.CASE_INSENSITIVE);
-    private static final Pattern FROM_KW = Pattern.compile("\\bfrom\\b", Pattern.CASE_INSENSITIVE);
-    private static final Pattern LOCK_READ = Pattern.compile("\\b(for\\s+update|lock\\s+in\\s+share\\s+mode)\\b", Pattern.CASE_INSENSITIVE);
-    private static final Pattern LIMIT_COMMA = Pattern.compile("\\blimit\\s+\\d+\\s*,", Pattern.CASE_INSENSITIVE);
-    // 仅在剥离字符串字面量后的 structural SQL 上匹配整个 FROM 表引用段
+                    + "|union|intersect|except|join|straight_join|lateral|table|values|sleep|benchmark|get_lock|release_lock"
+                    + "|extractvalue|updatexml|handler|information_schema|performance_schema|mysql|sys"
+                    + "|show|describe|explain|with|offset|database|schema|current_user|session_user|system_user|user|version)\\b",
+            SQL_FLAGS);
+    private static final Pattern SELECT_START = Pattern.compile("^select\\s+", SQL_FLAGS);
+    private static final Pattern SELECT_KW = Pattern.compile("\\bselect\\b", SQL_FLAGS);
+    private static final Pattern FROM_KW = Pattern.compile("\\bfrom\\b", SQL_FLAGS);
+    private static final Pattern LIMIT_KW = Pattern.compile("\\blimit\\b", SQL_FLAGS);
+    private static final Pattern LOCK_READ = Pattern.compile("\\b(for\\s+update|for\\s+share|lock\\s+in\\s+share\\s+mode)\\b", SQL_FLAGS);
+    private static final Pattern LIMIT_COMMA = Pattern.compile("\\blimit\\s+\\d+\\s*,", SQL_FLAGS);
+    // 仅在剥离字符串字面量后的 structural SQL 上匹配整个 FROM 表引用段,且终止关键字前必为空白,防 Unicode 标识符拼接截断
     private static final Pattern FROM_CLAUSE = Pattern.compile(
-            "\\bfrom\\b(.*?)(?=\\bwhere\\b|\\bgroup\\b|\\bhaving\\b|\\border\\b|\\blimit\\b|$)",
-            Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
-    // 严格单视图文法: 只允许 1 张白名单视图 + 可选合法别名,零连表/零派生表/零跨库点号
+            "\\s+from\\s+(.*?)(?=\\s+(?:where|group|having|order|limit)(?:\\s|['\"(]|$)|$)",
+            SQL_FLAGS | Pattern.DOTALL);
+    // 严格单视图 ASCII 文法: 只允许 1 张白名单视图 + 可选纯 ASCII 别名,零连表/零派生表/零跨库点号/零非ASCII表别名
     private static final Pattern SINGLE_TABLE_REF = Pattern.compile(
-            "^\\s*([a-zA-Z_][a-zA-Z0-9_]*)(?:\\s+(?:as\\s+)?[a-zA-Z_\\u4e00-\\u9fa5][a-zA-Z0-9_\\u4e00-\\u9fa5]*)?\\s*$",
+            "^\\s*([a-zA-Z_][a-zA-Z0-9_]*)(?:\\s+(?:as\\s+)?([a-zA-Z_][a-zA-Z0-9_]*))?\\s*$",
             Pattern.CASE_INSENSITIVE);
+    private static final List<String> RESERVED_ALIAS = Arrays.asList(
+            "where", "group", "having", "order", "limit", "join", "on", "using", "union", "table", "values", "from", "select");
 
     private final JdbcTemplate jdbcTemplate;
     private final LlmGateway llmGateway;
@@ -250,17 +256,21 @@ public class NlQueryService {
         }
         // 先校验引号配对并将所有单/双引号字符串字面量替换为占位空串,杜绝 'where'/'limit' 伪造子句边界
         String structural = stripStringLiterals(sql);
-        if (!structural.toLowerCase().startsWith("select ")) {
+        if (structural.contains("@")) {
+            throw new BizException("安全拦截:禁止访问系统变量或会话变量(@)");
+        }
+        if (!SELECT_START.matcher(structural).find()) {
             throw new BizException("安全拦截:只允许 SELECT 只读查询");
         }
         if (FORBIDDEN.matcher(structural).find() || LOCK_READ.matcher(structural).find()) {
-            throw new BizException("安全拦截:包含禁止的 SQL 关键字(写操作/JOIN/UNION/系统库/锁读/函数)");
+            throw new BizException("安全拦截:包含禁止的 SQL 关键字(写操作/JOIN/TABLE/UNION/系统库/锁读/函数)");
         }
-        // 严禁子查询或多个 SELECT / FROM
+        // 严禁子查询或多个 SELECT / FROM / LIMIT
         int selectCount = countMatches(SELECT_KW, structural);
         int fromCount = countMatches(FROM_KW, structural);
-        if (selectCount != 1 || fromCount != 1) {
-            throw new BizException("安全拦截:只允许单条单视图 SELECT 查询,禁止子查询或嵌套 FROM");
+        int limitCount = countMatches(LIMIT_KW, structural);
+        if (selectCount != 1 || fromCount != 1 || limitCount > 1) {
+            throw new BizException("安全拦截:只允许单条单视图 SELECT 查询且最多一个末尾 LIMIT");
         }
         Matcher fc = FROM_CLAUSE.matcher(structural);
         if (!fc.find()) {
@@ -274,6 +284,10 @@ public class NlQueryService {
         if (!single.matches()) {
             throw new BizException("安全拦截:FROM 子句只允许指向单张白名单视图(禁止连表/派生表/跨库限定名)");
         }
+        String alias = single.group(2);
+        if (alias != null && RESERVED_ALIAS.contains(alias.toLowerCase())) {
+            throw new BizException("安全拦截:非法的表别名「" + alias + "」");
+        }
         String tbl = single.group(1).toLowerCase();
         if (!WHITELIST_VIEWS.contains(tbl)) {
             throw new BizException("安全拦截:表/视图「" + tbl + "」不在只读白名单内");
@@ -285,18 +299,23 @@ public class NlQueryService {
         if (LIMIT_COMMA.matcher(structural).find()) {
             throw new BizException("安全拦截:禁止 LIMIT offset,count 写法,只允许单一 LIMIT N");
         }
-        Matcher lm = Pattern.compile("\\blimit\\s+(\\d+)\\s*$", Pattern.CASE_INSENSITIVE).matcher(structural);
+        Matcher lm = Pattern.compile("\\blimit\\s+(\\d+)\\s*$", SQL_FLAGS).matcher(structural);
         if (lm.find()) {
-            int n = Integer.parseInt(lm.group(1));
+            long n;
+            try {
+                n = Long.parseLong(lm.group(1));
+            } catch (NumberFormatException e) {
+                n = MAX_LIMIT + 1L;
+            }
             if (n <= 0 || n > MAX_LIMIT) {
-                Matcher rawLm = Pattern.compile("\\blimit\\s+\\d+\\s*$", Pattern.CASE_INSENSITIVE).matcher(sql);
+                Matcher rawLm = Pattern.compile("\\blimit\\s+\\d+\\s*$", SQL_FLAGS).matcher(sql);
                 if (!rawLm.find()) {
                     throw new BizException("安全拦截:非法的 LIMIT 子句");
                 }
                 sql = sql.substring(0, rawLm.start()) + "LIMIT " + MAX_LIMIT;
             }
         } else {
-            if (Pattern.compile("\\blimit\\b", Pattern.CASE_INSENSITIVE).matcher(structural).find()) {
+            if (limitCount > 0) {
                 throw new BizException("安全拦截:非法的 LIMIT 子句");
             }
             sql = sql + " LIMIT " + MAX_LIMIT;

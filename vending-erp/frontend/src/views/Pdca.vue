@@ -263,9 +263,13 @@ async function runNlPdcaDraft() {
     measureTouched.value = false
     ElMessage.success('AI 已起草改进措施与验证指标，请核对目标值后保存')
   } catch (e: unknown) {
-    ElMessage.error((e as Error)?.message || 'AI 起草失败，可手动填写改进措施')
+    if (seq === draftSeq) {
+      ElMessage.error((e as Error)?.message || 'AI 起草失败，可手动填写改进措施')
+    }
   } finally {
-    nlDrafting.value = false
+    if (seq === draftSeq) {
+      nlDrafting.value = false
+    }
   }
 }
 
