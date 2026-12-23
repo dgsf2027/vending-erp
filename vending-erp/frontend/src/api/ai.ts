@@ -159,6 +159,53 @@ export interface InsightResp {
 
 
 
+
+export interface ReplenishSimDraft {
+  machineId: number
+  productId: number
+  productName: string
+  cycleDays: number
+  serviceLevel: number
+  leadTimeDays: number
+  expireWarnDays: number
+}
+
+export interface ReplenishSimResp {
+  scopeLabel: string
+  isGlobal: boolean
+  affectedSkuCount: number
+  beforeQtyTotal: number
+  afterQtyTotal: number
+  beforeCapital: number
+  afterCapital: number
+  capitalDelta: number
+  capitalDeltaPct: number
+  t3HardStop: boolean
+  hardStopReasons: string[]
+  draftsToSave: ReplenishSimDraft[]
+  skuDiffs: Array<Record<string, unknown>>
+  explain: string
+  evidenceMap: Record<string, EvidenceItem>
+  llmCallId?: number | null
+  model?: string | null
+  bossAllowed: boolean
+}
+
+export interface TaskNlDraftResp {
+  taskName: string
+  cycleType: string
+  cycleValue: number
+  cycleRule: string
+  assigneeRole: string
+  checkType: string | null
+  autoCheckRule: string
+  manualOnlyWarning: boolean
+  previewDates14d: string[]
+  summary: string
+  llmCallId?: number | null
+  model?: string | null
+}
+
 export interface EntityCheckupResp {
   title: string
   dataAsOf?: string | null
@@ -254,6 +301,12 @@ export const aiApi = {
     request.get(`/v1/ai/checkup/staff/${encodeURIComponent(name)}`, { params: { force } }),
   bargainSupplier: (id: number, force = false): Promise<EntityCheckupResp> =>
     request.get(`/v1/ai/bargain/supplier/${id}`, { params: { force } }),
+
+  // P2-2 大白话参数试算 + 固定任务起草
+  simulateReplenishConfig: (rawText: string, force = false): Promise<ReplenishSimResp> =>
+    request.post('/v1/ai/config-assist/replenish-simulate', { rawText, force }),
+  draftRoutineTask: (rawText: string, force = false): Promise<TaskNlDraftResp> =>
+    request.post('/v1/ai/config-assist/task-draft', { rawText, force }),
 
   // #6 NL 查数
   nlQuery: (q: string, force = false): Promise<NlQueryResult> =>

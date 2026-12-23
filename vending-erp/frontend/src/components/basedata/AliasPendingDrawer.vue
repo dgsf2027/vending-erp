@@ -7,7 +7,7 @@ import {
   pageAliasPending,
   type AliasPending,
 } from '@/api/basedata'
-import ProductSelect from '@/components/common/ProductSelect.vue'
+import ProductSelect from './ProductSelect.vue'
 import LlmTransparencyBadge from '@/components/ai/LlmTransparencyBadge.vue'
 import MockBadge from '@/components/ai/MockBadge.vue'
 import { aiApi, type AiPolicyRow } from '@/api/ai'

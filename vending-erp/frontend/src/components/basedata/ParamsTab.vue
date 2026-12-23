@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   deleteReplenishConfig,
@@ -14,6 +14,10 @@ import {
 } from '@/api/basedata'
 import ProductSelect from './ProductSelect.vue'
 import ClearSalesDataDialog from '@/components/imports/ClearSalesDataDialog.vue'
+import { aiApi, type EvidenceItem, type ReplenishSimResp } from '@/api/ai'
+import LlmTransparencyBadge from '@/components/ai/LlmTransparencyBadge.vue'
+import MockBadge from '@/components/ai/MockBadge.vue'
+import VendDrillDownDrawer from '@/components/ai/VendDrillDownDrawer.vue'
 
 /**
  * 参数与阈值 Tab:全局 (R,S) 参数 + 按 SKU/机器覆盖行。
@@ -36,6 +40,66 @@ const saving = ref(false)
 const ovVisible = ref(false)
 const ovForm = reactive<ReplenishConfig>({ machineId: 0, productId: 0 })
 const clearSalesVisible = ref(false)
+
+// P2-2 大白话配置补货参数 + 只读确定性试算预览
+const nlText = ref('')
+const simLoading = ref(false)
+const simApplying = ref(false)
+const simResult = ref<ReplenishSimResp | null>(null)
+const simConfirmedT3 = ref(false)
+const simDrillVisible = ref(false)
+const simEvidence = computed<EvidenceItem[]>(() =>
+  simResult.value ? Object.values(simResult.value.evidenceMap ?? {}) : [],
+)
+const NL_PRESETS = [
+  '把全局服务水平提到 98%',
+  '把全局补货周期改为 12 天，临期预警 14 天',
+  '把饮料服务水平设为 96%',
+]
+
+async function runNlSim(preset?: string) {
+  const txt = preset ?? nlText.value
+  if (!txt.trim()) {
+    ElMessage.warning('请输入要调整的参数规则')
+    return
+  }
+  nlText.value = txt
+  simLoading.value = true
+  simConfirmedT3.value = false
+  try {
+    simResult.value = await aiApi.simulateReplenishConfig(txt.trim(), false)
+  } finally {
+    simLoading.value = false
+  }
+}
+
+async function applyNlSim() {
+  if (!simResult.value) return
+  if (simResult.value.t3HardStop && !simConfirmedT3.value) {
+    ElMessage.warning('请先勾选高危变更二次确认')
+    return
+  }
+  simApplying.value = true
+  try {
+    for (const d of simResult.value.draftsToSave) {
+      await saveReplenishConfig({
+        machineId: d.machineId,
+        productId: d.productId,
+        cycleDays: d.cycleDays,
+        serviceLevel: d.serviceLevel,
+        leadTimeDays: d.leadTimeDays,
+        expireWarnDays: d.expireWarnDays,
+      })
+    }
+    ElMessage.success(`已生效 ${simResult.value.draftsToSave.length} 条补货参数并写入 op_log 留痕`)
+    simResult.value = null
+    nlText.value = ''
+    await load()
+  } finally {
+    simApplying.value = false
+  }
+}
+
 
 async function load() {
   const [global, all, logPage, machinePage] = await Promise.all([
@@ -101,6 +165,61 @@ onMounted(load)
 
 <template>
   <div>
+    <!-- P2-2 顶部翻转：大白话调补货参数 + 确定性试算预览 -->
+    <div class="ledger-card" data-block="params-nl-topflip" style="background: #f6f9fe; border: 1px dashed #9cc0f2">
+      <div class="flex items-center justify-between flex-wrap gap-6px mb-8px">
+        <b>💬 用大白话调补货参数（先试算影响，确认后再落库）</b>
+        <div class="flex items-center gap-6px">
+          <MockBadge v-if="simResult" :mode="simResult.model" />
+          <LlmTransparencyBadge v-if="simResult?.llmCallId" :call-id="simResult.llmCallId" size="mini" />
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:6px">
+        <el-input
+          v-model="nlText"
+          size="small"
+          clearable
+          placeholder="例：把所有饮料服务水平提到 98% / 把全局补货周期改为 12 天，临期预警 14 天"
+          style="flex:1;min-width:220px"
+          @keyup.enter="runNlSim()"
+        />
+        <el-button size="small" type="primary" :loading="simLoading" @click="runNlSim()">先试算影响</el-button>
+      </div>
+      <div class="flex items-center gap-6px flex-wrap">
+        <span v-for="ex in NL_PRESETS" :key="ex" class="chip c-blue" style="cursor:pointer" @click="runNlSim(ex)">{{ ex }}</span>
+      </div>
+
+      <div v-if="simResult" style="margin-top:10px;padding-top:10px;border-top:1px solid #dbeafe">
+        <div class="flex items-center justify-between flex-wrap gap-6px mb-6px">
+          <span class="text-13px"><b>{{ simResult.scopeLabel }}</b>：{{ simResult.explain }}</span>
+          <el-button link type="primary" size="small" @click="simDrillVisible = true">下钻试算公式 ›</el-button>
+        </div>
+        <el-alert v-if="simResult.t3HardStop" type="warning" :closable="false" show-icon style="margin-bottom:8px">
+          <template #title>🔴 高影响配置硬停提示</template>
+          <div v-for="(r, idx) in simResult.hardStopReasons" :key="idx" class="mini">{{ r }}</div>
+        </el-alert>
+        <div class="flex items-center justify-between flex-wrap gap-8px">
+          <el-checkbox v-if="simResult.t3HardStop" v-model="simConfirmedT3">我已核对改前/改后试算结果，确认生效</el-checkbox>
+          <div style="margin-left:auto;display:flex;gap:8px">
+            <el-button size="small" @click="simResult = null">取消</el-button>
+            <el-button size="small" type="primary" :disabled="simResult.t3HardStop && !simConfirmedT3" :loading="simApplying" @click="applyNlSim">
+              确认写入并记 op_log →
+            </el-button>
+          </div>
+        </div>
+      </div>
+
+      <VendDrillDownDrawer
+        v-model:visible="simDrillVisible"
+        title="补货参数改前/改后试算明细"
+        :question="simResult?.explain"
+        logic-note="直接调用后端 ReplenishCalc.purchaseSuggest() 纯只读试算，点击确认前零写库。"
+        :evidence-list="simEvidence"
+        :llm-call-id="simResult?.llmCallId"
+        :model="simResult?.model"
+      />
+    </div>
+
     <div class="ledger-card">
       <h3>🎛 全局补货参数 <span class="hint">(R,S) 模型输入 · 改动留痕可追</span></h3>
       <el-form inline label-width="auto">

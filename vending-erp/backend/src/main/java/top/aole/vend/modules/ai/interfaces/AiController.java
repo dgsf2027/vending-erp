@@ -15,6 +15,7 @@ import top.aole.vend.modules.ai.service.AliasSuggestService;
 import top.aole.vend.modules.ai.service.AnomalyService;
 import top.aole.vend.modules.ai.service.CredentialOcrService;
 import top.aole.vend.modules.ai.service.DashboardDecisionService;
+import top.aole.vend.modules.ai.service.AiConfigAssistService;
 import top.aole.vend.modules.ai.service.EntityCheckupService;
 import top.aole.vend.modules.ai.service.InsightService;
 import top.aole.vend.modules.ai.service.LlmTransparencyService;
@@ -48,6 +49,7 @@ public class AiController {
     private final AiGovernanceService governanceService;
     private final DashboardDecisionService dashboardDecisionService;
     private final EntityCheckupService entityCheckupService;
+    private final AiConfigAssistService configAssistService;
 
     // ============================== 设置中心:AI 模型配置 ==============================
 
@@ -262,5 +264,31 @@ public class AiController {
             @RequestParam(defaultValue = "false") boolean force,
             @RequestHeader(value = "X-User-Role", required = false) String userRole) {
         return R.ok(entityCheckupService.supplierBargain(id, userRole, force));
+    }
+
+    // ============================== P2-2 大白话参数配置试算 + 任务排班起草 ==============================
+
+    @Data
+    public static class NlConfigReq {
+        private String rawText;
+        private boolean force;
+    }
+
+    @ApiOperation("P2-2 补货参数大白话解析 + ReplenishCalc 只读改前/改后试算预览")
+    @PostMapping("/config-assist/replenish-simulate")
+    public R<Map<String, Object>> simulateReplenishConfig(
+            @RequestBody NlConfigReq req,
+            @RequestHeader(value = "X-User-Role", required = false) String userRole) {
+        return R.ok(configAssistService.simulateReplenishConfig(
+                req == null ? null : req.getRawText(), userRole, req != null && req.isForce()));
+    }
+
+    @ApiOperation("P2-2 固定任务大白话起草 + TaskService.isDue() 未来 14 天排班预览")
+    @PostMapping("/config-assist/task-draft")
+    public R<Map<String, Object>> draftRoutineTask(
+            @RequestBody NlConfigReq req,
+            @RequestHeader(value = "X-User-Role", required = false) String userRole) {
+        return R.ok(configAssistService.draftRoutineTask(
+                req == null ? null : req.getRawText(), userRole, req != null && req.isForce()));
     }
 }
