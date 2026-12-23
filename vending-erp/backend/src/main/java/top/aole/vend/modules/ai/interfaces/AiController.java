@@ -14,6 +14,7 @@ import top.aole.vend.modules.ai.service.AiModelRouteService;
 import top.aole.vend.modules.ai.service.AliasSuggestService;
 import top.aole.vend.modules.ai.service.AnomalyService;
 import top.aole.vend.modules.ai.service.CredentialOcrService;
+import top.aole.vend.modules.ai.service.DashboardDecisionService;
 import top.aole.vend.modules.ai.service.InsightService;
 import top.aole.vend.modules.ai.service.LlmTransparencyService;
 import top.aole.vend.modules.ai.service.NlQueryService;
@@ -44,6 +45,7 @@ public class AiController {
     private final LlmTransparencyService transparencyService;
     private final AiHealthService aiHealthService;
     private final AiGovernanceService governanceService;
+    private final DashboardDecisionService dashboardDecisionService;
 
     // ============================== 设置中心:AI 模型配置 ==============================
 

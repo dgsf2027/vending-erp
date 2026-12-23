@@ -1,6 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { aiApi, type DecisionCardResp, type EvidenceItem } from '@/api/ai'
+import NlQueryBox from '@/components/ai/NlQueryBox.vue'
+import VendDrillDownDrawer from '@/components/ai/VendDrillDownDrawer.vue'
+import LlmTransparencyBadge from '@/components/ai/LlmTransparencyBadge.vue'
+import MockBadge from '@/components/ai/MockBadge.vue'
 import {
   biApi,
   type BasketResp,
@@ -25,6 +30,25 @@ const route = useRoute()
 const month = ref<string>(typeof route.query.month === 'string' ? route.query.month : '')
 const months = ref<string[]>([])
 const dataAsOf = ref<string | null>(null)
+
+// P1-1 BI 2 分钟洞察卡
+const biCard = ref<DecisionCardResp | null>(null)
+const biCardLoading = ref(false)
+const biDrillVisible = ref(false)
+const biDrillEvidence = computed<EvidenceItem[]>(() =>
+  biCard.value ? Object.values(biCard.value.evidenceMap ?? {}) : [],
+)
+async function loadBiCard(force = false) {
+  biCardLoading.value = true
+  try {
+    biCard.value = await aiApi.decisionCard('bi', month.value || undefined, force)
+  } catch {
+    biCard.value = null
+  } finally {
+    biCardLoading.value = false
+  }
+}
+
 const activeDim = ref<BiDim>('machine')
 
 const quadrant = ref<QuadrantResp | null>(null)
@@ -80,6 +104,7 @@ function onDimChange(dim: BiDim) {
 }
 
 async function reloadAll() {
+  loadBiCard(false)
   await loadTop()
   await loadMatrix()
 }
@@ -185,19 +210,40 @@ function goMachine(id: number | null) {
       </div>
     </el-card>
 
-    <!-- AI 洞察位(等 AI 票) -->
-    <el-card shadow="never" class="mb-12px ai-placeholder">
-      <div class="flex items-center gap-12px">
-        <span style="font-size: 18px">🤖</span>
-        <div class="flex-1">
-          <b class="text-gray-500">AI 经营洞察 · 自然语言问数</b>
-          <div class="text-12px text-gray-400">
-            "上个月哪台机毛利最高?" "东鹏最近四周卖得怎么样?" —— AI 转只读查询出表出图 · 待 AI 票(M4-3~)接入
+    <!-- P1-1 真自然语言问数 + 本月 BI 2 分钟洞察卡(原灰占位已拆除) -->
+    <div class="bi-ai-grid mb-12px" data-block="bi-ai-topflip">
+      <NlQueryBox />
+      <div class="ledger-card" v-loading="biCardLoading" style="margin-bottom: 0">
+        <div class="flex items-center justify-between flex-wrap gap-6px" style="margin-bottom: 8px">
+          <div class="flex items-center gap-6px flex-wrap">
+            <b>🧭 本月 BI 2 分钟洞察</b>
+            <MockBadge v-if="biCard" :mode="biCard.model" />
+            <LlmTransparencyBadge v-if="biCard?.llmCallId" :call-id="biCard.llmCallId" size="mini" />
+          </div>
+          <div>
+            <el-button link type="primary" size="small" @click="biDrillVisible = true">下钻证据 ›</el-button>
+            <el-button link size="small" @click="loadBiCard(true)">刷新</el-button>
           </div>
         </div>
-        <el-tag type="info" effect="plain">敬请期待</el-tag>
+        <div v-if="biCard?.conclusions?.length" class="flex flex-col gap-6px">
+          <div v-for="(c, i) in biCard.conclusions" :key="i" class="text-13px" style="line-height: 1.55">
+            <b>{{ c.kind === 'blocker' ? '🔴' : '🟢' }} {{ c.title }}</b>：{{ c.summary }}
+          </div>
+        </div>
+        <div v-else class="mini">正在生成单品四象限与缺货损失洞察…</div>
       </div>
-    </el-card>
+    </div>
+
+    <VendDrillDownDrawer
+      v-model:visible="biDrillVisible"
+      title="本月 BI 2 分钟洞察"
+      :question="biCard?.summary"
+      :data-as-of="biCard?.dataAsOf"
+      logic-note="基于单品四象限与缺货毛利损失估算同源证据，按用户角色过滤财务敏感项。"
+      :evidence-list="biDrillEvidence"
+      :llm-call-id="biCard?.llmCallId"
+      :model="biCard?.model"
+    />
 
     <!-- 招牌视图:单品四象限 -->
     <el-card shadow="never" class="mb-12px">
@@ -650,4 +696,8 @@ function goMachine(id: number | null) {
   font-size: 12px;
   margin: 16px 0;
 }
+</style>
+
+<style scoped>
+.bi-ai-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; }
 </style>

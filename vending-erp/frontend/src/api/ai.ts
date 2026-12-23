@@ -157,6 +157,21 @@ export interface InsightResp {
   conclusions?: ConclusionItem[]
 }
 
+
+export interface DecisionCardResp {
+  title: string
+  role: string
+  dataAsOf?: string | null
+  staleDays: number
+  isStale: boolean
+  summary: string
+  conclusions: ConclusionItem[]
+  evidenceMap: Record<string, EvidenceItem>
+  llmCallId?: number | null
+  model?: string | null
+  degraded?: boolean
+}
+
 export interface NlQueryResult {
   question: string
   matchedTemplate: string
@@ -211,6 +226,10 @@ export const aiApi = {
   anomalies: (): Promise<Anomaly[]> => request.get('/v1/ai/anomalies'),
   anomalyExplain: (anomaly: Anomaly, force = false): Promise<Record<string, unknown>> =>
     request.post('/v1/ai/anomalies/explain', { key: anomaly.key }, { params: { force } }),
+
+  // P1-1 2 分钟决策卡
+  decisionCard: (scope: 'dashboard' | 'bi', month?: string, force = false): Promise<DecisionCardResp> =>
+    request.get(`/v1/ai/decision-card/${scope}`, { params: { month: month || undefined, force } }),
 
   // #6 NL 查数
   nlQuery: (q: string, force = false): Promise<NlQueryResult> =>

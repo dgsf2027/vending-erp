@@ -5,6 +5,7 @@ import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
 import lombok.RequiredArgsConstructor;
 import lombok.Value;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import top.aole.vend.common.config.LlmProperties;
@@ -15,40 +16,36 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * 接入点#6:BI 自然语言查数(实验性)。
- *
- * 安全铁律(三重闸,顺序不可颠倒):
- * 1. 只读白名单视图:SQL 的表名只允许 v_ai_month_gross / v_ai_machine_daily_sales /
- *    v_ai_stock_current / v_ai_loss / v_ai_cash_summary(V1.0.16 建),碰任何业务表直接拒。
- * 2. 只允许 SELECT + 强制 LIMIT:禁 insert/update/delete/drop/;多语句/注释/子查询里的写操作一律拒。
- * 3. mock 版:NL → 预置 5 个常见问题模板匹配(关键词打分),不外呼;真 key 版走 LLM text2SQL,
- *    生成的 SQL 仍要过闸1/闸2 才执行(LLM 生成也不信任)。
+ * 接入点#6 · BI 自然语言查数 (P1-1 真 Text2SQL 修复 + 角色视图围栏 + 诚实降级):
+ * 1. 只读白名单视图 + 角色围栏: 老板/财务可查全部 5 张视图; 补货员/录单员仅可查日销/库存/损耗 3 张运营视图;
+ * 2. 只允许单条 SELECT + 禁注释/逗号连表/写操作 + 强制 LIMIT <= 200;
+ * 3. 真 8200 中台在线且未精确命中预置快捷问句时,真正请求 LLM 生成受限 SQL 并经安全闸校验执行;
+ *    若 LLM 失败/生成非法 SQL/执行异常,自动退回角色允许的最佳规则模板并诚实标 mode="rule_fallback"。
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class NlQueryService {
 
-    /** 白名单视图(闸1) */
     public static final List<String> WHITELIST_VIEWS = Arrays.asList(
             "v_ai_month_gross", "v_ai_machine_daily_sales", "v_ai_stock_current", "v_ai_loss", "v_ai_cash_summary");
 
+    public static final List<String> OPS_ONLY_VIEWS = Arrays.asList(
+            "v_ai_machine_daily_sales", "v_ai_stock_current", "v_ai_loss");
+
     private static final int MAX_LIMIT = 200;
     private static final Pattern FORBIDDEN = Pattern.compile(
-            "\\b(insert|update|delete|drop|alter|create|truncate|replace|grant|call|merge|into)\\b",
+            "\\b(insert|update|delete|drop|alter|create|truncate|replace|grant|call|merge|into|outfile|load_file)\\b",
             Pattern.CASE_INSENSITIVE);
-    /** 识别 SQL 里出现的表名(FROM/JOIN 后的标识符) */
     private static final Pattern TABLE_REF = Pattern.compile(
             "(?:from|join)\\s+([a-zA-Z_][a-zA-Z0-9_]*)", Pattern.CASE_INSENSITIVE);
-    /**
-     * 抓 FROM 子句主体(from 到下一个 SQL 子句关键字或 join/结尾前的部分)。
-     * 逗号连表(SELECT * FROM a, b)是隐式交叉连接:TABLE_REF 只认 from/join 后的第一个表,
-     * 逗号后的表既无 from 也无 join → 正则漏检 → 绕过白名单。本模式专门把 FROM 子句抠出来查逗号。
-     */
     private static final Pattern FROM_CLAUSE = Pattern.compile(
             "\\bfrom\\b(.*?)(?=\\bwhere\\b|\\bgroup\\b|\\bhaving\\b|\\border\\b|\\blimit\\b|\\bunion\\b|\\bjoin\\b|$)",
             Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
@@ -57,28 +54,32 @@ public class NlQueryService {
     private final LlmGateway llmGateway;
     private final LlmProperties llmProperties;
 
-    /** 预置模板(mock text2SQL):关键词命中即用其 SQL */
     @Value
     static class Template {
         List<String> keywords;
         String question;
         String sql;
+        String viewName;
     }
 
     private static final List<Template> TEMPLATES = Arrays.asList(
             new Template(Arrays.asList("毛利", "赚", "利润"), "各机器本月毛利排行",
-                    "SELECT 机器, SUM(毛利) AS 毛利 FROM v_ai_month_gross GROUP BY 机器 ORDER BY 毛利 DESC"),
+                    "SELECT 机器, SUM(毛利) AS 毛利 FROM v_ai_month_gross GROUP BY 机器 ORDER BY 毛利 DESC",
+                    "v_ai_month_gross"),
             new Template(Arrays.asList("日销", "每天", "卖了多少", "销量"), "近期机器日销",
-                    "SELECT 日期, 机器, 销量件数, 实收金额 FROM v_ai_machine_daily_sales ORDER BY 日期 DESC"),
+                    "SELECT 日期, 机器, 销量件数, 实收金额 FROM v_ai_machine_daily_sales ORDER BY 日期 DESC",
+                    "v_ai_machine_daily_sales"),
             new Template(Arrays.asList("库存", "还剩", "结存", "现货"), "当前库存现状",
-                    "SELECT 位置, 机器, 商品, 结存数量, 成本金额 FROM v_ai_stock_current ORDER BY 成本金额 DESC"),
+                    "SELECT 位置, 机器, 商品, 结存数量, 成本金额 FROM v_ai_stock_current ORDER BY 成本金额 DESC",
+                    "v_ai_stock_current"),
             new Template(Arrays.asList("损耗", "丢", "亏", "报损", "盘亏"), "损耗按原因汇总",
-                    "SELECT 月份, 原因, 损耗件数, 损耗金额 FROM v_ai_loss ORDER BY 月份 DESC, 损耗金额 DESC"),
+                    "SELECT 月份, 原因, 损耗件数, 损耗金额 FROM v_ai_loss ORDER BY 月份 DESC, 损耗金额 DESC",
+                    "v_ai_loss"),
             new Template(Arrays.asList("现金", "流水", "收支", "花了", "账户"), "资金流水按类别汇总",
-                    "SELECT 月份, 方向, 类别, 金额, 笔数 FROM v_ai_cash_summary ORDER BY 月份 DESC")
+                    "SELECT 月份, 方向, 类别, 金额, 笔数 FROM v_ai_cash_summary ORDER BY 月份 DESC",
+                    "v_ai_cash_summary")
     );
 
-    /** 查数结果 */
     @Value
     public static class QueryResult {
         String question;
@@ -90,81 +91,149 @@ public class NlQueryService {
         String mode;
     }
 
-    /**
-     * 自然语言查数主入口。
-     *
-     * @param nl 用户问题
-     */
+    /** 兼容旧签名(默认老板视图权限,保障 AiFamilyTest 向后兼容) */
     public QueryResult ask(String nl, boolean force) {
+        return ask(nl, force, "老板");
+    }
+
+    public QueryResult ask(String nl, boolean force, String userRole) {
         if (StrUtil.isBlank(nl)) {
             throw new BizException("请先输入要查什么");
         }
-        // NL → SQL(mock:模板匹配;真 key:LLM text2SQL,生成后仍过闸)
-        Match match = matchBest(nl);
-        Template tpl = match.getTpl();
-        String sql;
-        String matched;
-        if (tpl != null) {
-            sql = tpl.getSql();
-            matched = tpl.getQuestion();
-        } else {
-            // 没命中模板:mock 兜底给毛利表(真 key 版这里换成 LLM 生成 SQL)
-            sql = TEMPLATES.get(0).getSql();
-            matched = "未精确匹配,默认给「各机器本月毛利」(真网关接入后由 LLM 按问题生成 SQL)";
+        String effectiveRole = StrUtil.isBlank(userRole) ? "老板" : userRole.trim();
+        List<String> allowedViews = allowedViewsForRole(effectiveRole);
+        String cleanNl = AiPiiSanitizer.sanitize(nl.trim());
+
+        // 若非老板/财务直接明确问毛利或资金流水,直接明确给出权限边界提示而非误导
+        if (!isFinanceOrBoss(effectiveRole)
+                && (cleanNl.contains("毛利") || cleanNl.contains("利润") || cleanNl.contains("资金") || cleanNl.contains("现金流水"))) {
+            throw new BizException("当前角色(" + effectiveRole + ")仅支持查询日销、库存与损耗视图，毛利与资金流水仅限老板/财务查看");
         }
 
-        String safeSql = enforceSafety(sql); // 闸1+闸2,LLM 生成也照过
-        List<Map<String, Object>> rows = jdbcTemplate.queryForList(safeSql);
+        Match match = matchBest(cleanNl, allowedViews);
+        Template tpl = match.getTpl();
+        boolean exactPreset = tpl != null && tpl.getQuestion().equals(cleanNl);
 
-        // 置信分真算:命中模板的关键词占比(matchRatio)映射到 0.50~0.90;未命中给低基准 0.30。
-        // matchRatio = 命中关键词数 / 该模板关键词总数,越贴合问题越高。
-        BigDecimal confidence = tpl != null
+        String safeSql = null;
+        String matched = null;
+        List<Map<String, Object>> rows = null;
+        Long callId = null;
+        boolean cacheHit = false;
+        String mode;
+        BigDecimal confidence;
+
+        // 真 8200 Text2SQL 路径(当网关配置且非精确快捷芯片时真正调 LLM 生成 SQL 并严过安全闸)
+        if (llmProperties.isConfigured() && !exactPreset) {
+            String text2SqlPrompt = buildText2SqlPrompt(cleanNl, allowedViews);
+            String fallbackJson = tpl != null
+                    ? new JSONObject().set("sql", tpl.getSql()).set("explain", tpl.getQuestion()).toString()
+                    : new JSONObject().set("sql", defaultTemplateFor(allowedViews).getSql()).set("explain", "默认运营查询").toString();
+
+            LlmGateway.GatewayResult gw = llmGateway.invoke(LlmGateway.LlmTask.builder()
+                    .scene(AiScenes.NLQUERY)
+                    .bizKey("q:" + effectiveRole + ":" + cleanNl)
+                    .prompt(text2SqlPrompt)
+                    .reasoning("8200 Text2SQL(角色:" + effectiveRole + ",允许视图:" + allowedViews + "),生成 SQL 必经安全闸校验")
+                    .inputDigest(new JSONObject().set("question", cleanNl).set("role", effectiveRole).set("allowedViews", allowedViews).toString())
+                    .confidence(new BigDecimal("0.82"))
+                    .confidenceSource("fixed")
+                    .promptFingerprint("nlquery-v2")
+                    .fallbackText(fallbackJson)
+                    .build(), force);
+
+            callId = gw.getCall().getId();
+            cacheHit = gw.isCacheHit();
+            String model = gw.getCall().getModel();
+            if (!"degraded".equals(model) && !StrUtil.startWith(model, "mock") && !"rule-0ms".equals(model)) {
+                String candidateSql = extractSqlFromJson(gw.getCall().getOutputText());
+                if (StrUtil.isNotBlank(candidateSql)) {
+                    try {
+                        String checked = enforceSafety(candidateSql, effectiveRole);
+                        List<Map<String, Object>> execRows = jdbcTemplate.queryForList(checked);
+                        safeSql = checked;
+                        rows = execRows;
+                        matched = extractExplainFromJson(gw.getCall().getOutputText(), "AI 生成只读查询");
+                        return new QueryResult(cleanNl, matched, safeSql, rows, callId, cacheHit, "LLM text2SQL");
+                    } catch (RuntimeException ex) {
+                        log.warn("[NlQuery] LLM 生成 SQL 未通过安全闸或执行失败,诚实降级 rule_fallback: {}", ex.getMessage());
+                    }
+                }
+            }
+            // LLM 未能给出可执行安全 SQL -> 诚实降级到规则模板
+            Template fb = tpl != null ? tpl : defaultTemplateFor(allowedViews);
+            safeSql = enforceSafety(fb.getSql(), effectiveRole);
+            rows = jdbcTemplate.queryForList(safeSql);
+            matched = fb.getQuestion() + " (AI 未生成合规SQL，已自动切换规则模板)";
+            return new QueryResult(cleanNl, matched, safeSql, rows, callId, cacheHit, "rule_fallback");
+        }
+
+        // 0ms 规则模板匹配路径(mock 断路或精确快捷问句)
+        Template chosen = tpl != null ? tpl : defaultTemplateFor(allowedViews);
+        safeSql = enforceSafety(chosen.getSql(), effectiveRole);
+        rows = jdbcTemplate.queryForList(safeSql);
+        matched = tpl != null
+                ? chosen.getQuestion()
+                : ("未精确匹配,默认给「" + chosen.getQuestion() + "」(真网关接入后由 8200 AI 按问题生成 SQL)");
+        confidence = tpl != null
                 ? new BigDecimal(0.50 + 0.40 * match.getRatio()).setScale(2, RoundingMode.HALF_UP)
                 : new BigDecimal("0.30");
+        mode = llmProperties.isConfigured() ? "rule_fallback" : "mock模板匹配";
 
-        String draft = String.format("[MOCK] 按「%s」查得 %d 行结果。%s", matched, rows.size(),
-                llmProperties.isConfigured() ? "" : "(实验性:mock 用预置模板匹配,真网关接入后支持任意提问)");
+        String draft = String.format("%s按「%s」查得 %d 行结果。",
+                llmProperties.isConfigured() ? "" : "[MOCK] ", matched, rows.size());
         LlmGateway.GatewayResult gw = llmGateway.invoke(LlmGateway.LlmTask.builder()
                 .scene(AiScenes.NLQUERY)
-                .bizKey("q:" + nl.trim())
-                .prompt("你是售卖机 BI 查数助手,只能查只读白名单视图。用户问:" + nl
-                        + "\n草稿:" + draft)
-                .reasoning("NL→SQL:mock 模板匹配「" + matched + "」;执行前过安全闸(仅 SELECT 白名单视图+LIMIT)。SQL=" + safeSql)
-                .inputDigest(new JSONObject().set("question", nl).set("sql", safeSql)
+                .bizKey("q:" + effectiveRole + ":" + cleanNl)
+                .prompt(AiPromptGuard.DEFENSE_PREAMBLE + "\n只读查数草稿:" + draft)
+                .reasoning("NL→SQL:规则模板匹配「" + matched + "」;角色=" + effectiveRole + ";SQL=" + safeSql)
+                .inputDigest(new JSONObject().set("question", cleanNl).set("sql", safeSql)
                         .set("rowCount", rows.size()).set("matchRatio", match.getRatio()).toString())
                 .confidence(confidence)
-                // 真算:置信=模板匹配度(命中关键词占比);未命中走兜底表则低置信
                 .confidenceSource("computed")
-                .promptFingerprint("nlquery-v1")
+                .promptFingerprint("nlquery-v2")
                 .fallbackText(draft)
                 .build(), force);
 
-        return new QueryResult(nl, matched, safeSql, rows, gw.getCall().getId(), gw.isCacheHit(),
-                llmProperties.isConfigured() ? "LLM text2SQL" : "mock模板匹配");
+        return new QueryResult(cleanNl, matched, safeSql, rows, gw.getCall().getId(), gw.isCacheHit(), mode);
     }
 
-    /** 提问建议(前端问数框下方 chips) */
     public List<String> suggestions() {
+        return suggestions("老板");
+    }
+
+    public List<String> suggestions(String userRole) {
+        List<String> allowed = allowedViewsForRole(StrUtil.isBlank(userRole) ? "老板" : userRole);
         List<String> list = new ArrayList<>();
         for (Template t : TEMPLATES) {
-            list.add(t.getQuestion());
+            if (allowed.contains(t.getViewName())) {
+                list.add(t.getQuestion());
+            }
         }
         return list;
     }
 
-    // ============================== 安全闸 ==============================
+    public static boolean isFinanceOrBoss(String role) {
+        if (StrUtil.isBlank(role)) return true;
+        String r = role.trim();
+        return "老板".equals(r) || "财务".equals(r) || "boss".equalsIgnoreCase(r) || "admin".equalsIgnoreCase(r);
+    }
 
-    /**
-     * 闸1(白名单视图)+ 闸2(只 SELECT + 强制 LIMIT)。任何生成的 SQL(含 LLM 生成)执行前必过。
-     * public 便于集成测试直接打点:非法表名/非 SELECT 都要抛 BizException。
-     */
+    public static List<String> allowedViewsForRole(String role) {
+        return isFinanceOrBoss(role) ? WHITELIST_VIEWS : OPS_ONLY_VIEWS;
+    }
+
+    /** 兼容旧单参签名 */
     public String enforceSafety(String rawSql) {
+        return enforceSafety(rawSql, "老板");
+    }
+
+    /** 三重安全闸: 仅单条 SELECT + 禁写/注释/逗号连表 + 角色视图白名单 + 强制 LIMIT <= 200 */
+    public String enforceSafety(String rawSql, String userRole) {
         if (StrUtil.isBlank(rawSql)) {
             throw new BizException("空 SQL");
         }
-        String sql = rawSql.trim().replaceAll(";+\\s*$", ""); // 去尾分号
+        String sql = rawSql.trim().replaceAll(";+\\s*$", "");
         String lower = sql.toLowerCase();
-        // 单语句:去尾分号后不允许再有分号(防多语句注入)
         if (sql.contains(";")) {
             throw new BizException("拒绝执行:不允许多条语句");
         }
@@ -177,60 +246,123 @@ public class NlQueryService {
         if (FORBIDDEN.matcher(lower).find()) {
             throw new BizException("拒绝执行:检测到写操作关键字");
         }
-        // 闸1.0(P1-1 补漏):禁止逗号连表——FROM 子句里出现逗号 = 隐式多表交叉连接,
-        // 只允许「单表 或 显式 JOIN 白名单视图」。逗号后的表正则数不到,会绕过白名单,直接拒。
-        java.util.regex.Matcher fromM = FROM_CLAUSE.matcher(lower);
+        Matcher fromM = FROM_CLAUSE.matcher(lower);
         while (fromM.find()) {
             if (fromM.group(1).contains(",")) {
                 throw new BizException("拒绝执行:不允许逗号连表(隐式多表),只允许单表或显式 JOIN 白名单视图");
             }
         }
-        // 闸1:所有 FROM/JOIN 的表名必须在白名单
-        java.util.regex.Matcher m = TABLE_REF.matcher(lower);
-        boolean sawTable = false;
+
+        List<String> allowed = allowedViewsForRole(StrUtil.isBlank(userRole) ? "老板" : userRole);
+        Matcher m = TABLE_REF.matcher(lower);
+        int tableCount = 0;
         while (m.find()) {
-            sawTable = true;
-            String table = m.group(1);
-            if (!WHITELIST_VIEWS.contains(table)) {
-                throw new BizException("拒绝执行:表「" + table + "」不在只读白名单视图内(只允许:"
-                        + String.join("/", WHITELIST_VIEWS) + ")");
+            tableCount++;
+            String tbl = m.group(1).toLowerCase();
+            if (!WHITELIST_VIEWS.contains(tbl)) {
+                throw new BizException("拒绝执行:视图「" + tbl + "」不在只读白名单中");
+            }
+            if (!allowed.contains(tbl)) {
+                throw new BizException("拒绝执行:当前角色无权访问财务敏感视图「" + tbl + "」");
             }
         }
-        if (!sawTable) {
-            throw new BizException("拒绝执行:未识别到白名单视图");
+        if (tableCount == 0) {
+            throw new BizException("拒绝执行:未检测到合法白名单视图");
         }
-        // 闸2:强制 LIMIT
-        if (!lower.contains("limit")) {
+
+        Matcher lim = Pattern.compile("\\blimit\\s+(\\d+)", Pattern.CASE_INSENSITIVE).matcher(sql);
+        if (lim.find()) {
+            int n = Integer.parseInt(lim.group(1));
+            if (n > MAX_LIMIT) {
+                sql = sql.substring(0, lim.start(1)) + MAX_LIMIT + sql.substring(lim.end(1));
+            }
+        } else {
             sql = sql + " LIMIT " + MAX_LIMIT;
         }
         return sql;
     }
 
-    /** 模板匹配结果:命中的模板 + 匹配度(命中关键词/该模板关键词总数);未命中 tpl=null,ratio=0 */
+    private String buildText2SqlPrompt(String question, List<String> allowedViews) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(AiPromptGuard.DEFENSE_PREAMBLE).append("\n");
+        sb.append("你是售卖机 ERP 的只读 MySQL Text2SQL 助手。只能用下方白名单视图写单条 SELECT 语句(带 LIMIT <= 200),绝不能碰任何其他表。\n");
+        sb.append("可用视图与中文列名:\n");
+        if (allowedViews.contains("v_ai_month_gross")) {
+            sb.append("- v_ai_month_gross(月份, 机器, 销售额, 成本, 毛利)\n");
+        }
+        if (allowedViews.contains("v_ai_machine_daily_sales")) {
+            sb.append("- v_ai_machine_daily_sales(日期, 机器, 销量件数, 实收金额)\n");
+        }
+        if (allowedViews.contains("v_ai_stock_current")) {
+            sb.append("- v_ai_stock_current(位置, 机器, 商品, 结存数量, 成本金额)\n");
+        }
+        if (allowedViews.contains("v_ai_loss")) {
+            sb.append("- v_ai_loss(月份, 原因, 行数, 损耗件数, 损耗金额)\n");
+        }
+        if (allowedViews.contains("v_ai_cash_summary")) {
+            sb.append("- v_ai_cash_summary(月份, 方向, 类别, 金额, 笔数)\n");
+        }
+        sb.append(AiPromptGuard.wrapUntrusted("user_question", question)).append("\n");
+        sb.append("只输出 JSON: {\"sql\":\"SELECT ... LIMIT 50\",\"explain\":\"一句话说明查了什么\"}");
+        return sb.toString();
+    }
+
+    private String extractSqlFromJson(String text) {
+        if (StrUtil.isBlank(text)) return null;
+        int s = text.indexOf('{');
+        int e = text.lastIndexOf('}');
+        if (s < 0 || e <= s) return null;
+        try {
+            JSONObject obj = JSONUtil.parseObj(text.substring(s, e + 1));
+            AiPromptGuard.assertNoDecisionKeys(obj);
+            return StrUtil.trimToNull(obj.getStr("sql"));
+        } catch (RuntimeException ex) {
+            return null;
+        }
+    }
+
+    private String extractExplainFromJson(String text, String fallback) {
+        if (StrUtil.isBlank(text)) return fallback;
+        int s = text.indexOf('{');
+        int e = text.lastIndexOf('}');
+        if (s < 0 || e <= s) return fallback;
+        try {
+            String ex = JSONUtil.parseObj(text.substring(s, e + 1)).getStr("explain");
+            return StrUtil.isNotBlank(ex) ? ex.trim() : fallback;
+        } catch (RuntimeException ex) {
+            return fallback;
+        }
+    }
+
+    private Template defaultTemplateFor(List<String> allowedViews) {
+        for (Template t : TEMPLATES) {
+            if (allowedViews.contains(t.getViewName())) return t;
+        }
+        return TEMPLATES.get(1);
+    }
+
     @Value
-    static class Match {
+    private static class Match {
         Template tpl;
         double ratio;
     }
 
-    private Match matchBest(String nl) {
-        String q = nl.toLowerCase();
+    private Match matchBest(String nl, List<String> allowedViews) {
         Template best = null;
         int bestHits = 0;
-        int bestKw = 1;
+        double bestRatio = 0.0;
         for (Template t : TEMPLATES) {
+            if (!allowedViews.contains(t.getViewName())) continue;
             int hits = 0;
             for (String kw : t.getKeywords()) {
-                if (q.contains(kw)) {
-                    hits++;
-                }
+                if (nl.contains(kw)) hits++;
             }
             if (hits > bestHits) {
                 bestHits = hits;
                 best = t;
-                bestKw = t.getKeywords().size();
+                bestRatio = (double) hits / t.getKeywords().size();
             }
         }
-        return bestHits > 0 ? new Match(best, (double) bestHits / bestKw) : new Match(null, 0);
+        return new Match(best, bestRatio);
     }
 }
