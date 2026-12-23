@@ -145,6 +145,17 @@ public class AliasSuggestService {
                 } else if (AiPolicy.MODE_ENABLED.equals(policyMode) && aliasService != null) {
                     aliasService.confirmPendingWithSource(pending.getId(), best.getProductId(),
                             "AI-T0自动归集", "AI-T0");
+                    if (aiGovernanceService != null) {
+                        AiGovernanceService.FeedbackReq fb = new AiGovernanceService.FeedbackReq();
+                        fb.setScene("alias_auto_bind");
+                        fb.setLlmCallId(result.getCall().getId());
+                        fb.setRefType("alias_pending");
+                        fb.setRefId(String.valueOf(pending.getId()));
+                        fb.setActionType("ACCEPT");
+                        fb.setReasonCode("T0_AUTO_BIND");
+                        fb.setReasonNote("T0条码唯一精确命中自动归集");
+                        aiGovernanceService.recordFeedback(fb, "AI-T0");
+                    }
                     autoBound++;
                 }
             }
@@ -156,7 +167,7 @@ public class AliasSuggestService {
         summary.put("policyMode", policyMode);
         summary.put("shadowEligible", shadowEligible);
         summary.put("autoBound", autoBound);
-        summary.put("mode", llmProperties.isConfigured() ? "embedding+LLM复核" : "规则建议(mock断路)");
+        summary.put("mode", llmProperties.isConfigured() ? "规则打分+8200复核" : "规则建议(mock断路)");
         return summary;
     }
 

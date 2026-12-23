@@ -101,7 +101,7 @@ public class ImportFixService {
         LlmGateway.GatewayResult r = llmGateway.invoke(LlmGateway.LlmTask.builder()
                 .scene(AiScenes.IMPORT_FIX)
                 .sceneLabel("导入自愈:" + ctx.getFileType())
-                .bizKey(bizKey(ctx))
+                .bizKey(ctx.getFileType() + ":" + headerMd5(ctx))
                 .prompt(buildPrompt(ctx, mappings))
                 .reasoning("规则按表头字符相似度初猜,8200 中台复核纠正;只允许选文件里真实存在的表头。")
                 .inputDigest(inputDigest(ctx))
@@ -116,7 +116,7 @@ public class ImportFixService {
         resp.setMappings(mappings);
         resp.setLlmCallId(r.getCall().getId());
         String model = r.getCall().getModel();
-        if ("degraded".equals(model)) {
+        if (r.isDegraded()) {
             resp.setMode("规则初猜(AI降级0ms兜底)");
         } else if (StrUtil.startWith(model, "mock") || "rule-0ms".equals(model)) {
             resp.setMode("规则初猜(mock断路)");

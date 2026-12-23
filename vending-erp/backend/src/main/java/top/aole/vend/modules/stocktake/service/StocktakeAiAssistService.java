@@ -3,6 +3,7 @@ package top.aole.vend.modules.stocktake.service;
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.json.JSONUtil;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import top.aole.vend.common.exception.BizException;
@@ -11,6 +12,7 @@ import top.aole.vend.modules.ai.service.AiPiiSanitizer;
 import top.aole.vend.modules.ai.service.AiPromptGuard;
 import top.aole.vend.modules.ai.service.InsightService;
 import top.aole.vend.modules.ai.service.LlmGateway;
+import top.aole.vend.modules.stocktake.domain.entity.StocktakeItem;
 import top.aole.vend.modules.stocktake.dto.StocktakeDtos;
 
 import java.math.BigDecimal;
@@ -28,6 +30,7 @@ import java.util.regex.Pattern;
  * P1-3 盘点手机端口语报差异速录 + 五步向导 AI 归因推荐 + 损耗反哺补货参数预览:
  * - 全部严格只读/草稿预填,绝不自动提交或过账盘点单,绝不绕过 >¥50 老板确认硬停,绝不自动修改 replenish_config。
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class StocktakeAiAssistService {
@@ -112,7 +115,7 @@ public class StocktakeAiAssistService {
                 if (os.getProductId() != null) offlineProductIds.add(os.getProductId());
             }
         }
-        boolean hasUnimportedHint = pre.getHints() != null && pre.getHints().stream().anyMatch(h -> h.contains("漏") || h.contains("导入"));
+        boolean hasUnimportedHint = pre.getHints() != null && pre.getHints().stream().anyMatch(h -> h != null && !h.contains("无漏导") && !h.contains("账没错") && (h.contains("漏导") || h.contains("未导") || h.contains("待确认")));
 
         List<Map<String, Object>> recommendations = new ArrayList<>();
         int bigDiffCount = 0;
@@ -133,26 +136,27 @@ public class StocktakeAiAssistService {
             BigDecimal conf;
 
             if (offlineProductIds.contains(it.getProductId())) {
-                recReason = "未记线下";
+                recReason = StocktakeItem.REASON_INPUT_ERROR;
                 recOfflineExempt = true;
-                evidence = "precheck 命中近7天该SKU线下直转补录记录，建议勾选「线下豁免」不计入损耗";
+                evidence = "【未记线下】precheck 命中近7天该SKU线下直转补录记录，已映射为合法原因「录入错误」，建议勾选「线下豁免」不计入损耗";
                 conf = new BigDecimal("0.92");
             } else if (book.signum() < 0) {
-                recReason = "错账";
-                evidence = "账面数为负(" + book + ")，属缺历史盘点锚点，确认后将自动校准快照锚点";
+                recReason = StocktakeItem.REASON_INPUT_ERROR;
+                evidence = "【错账】账面数为负(" + book + ")，属缺历史盘点锚点，已映射为「录入错误」，确认后将自动校准快照锚点";
                 conf = new BigDecimal("0.88");
             } else if (hasUnimportedHint && diff.signum() < 0) {
-                recReason = "漏导账";
-                evidence = "precheck 提示近期可能存在未导入出货批次，请先核查导入中心再定损耗";
+                recReason = StocktakeItem.REASON_INPUT_ERROR;
+                evidence = "【疑似漏导账】precheck 提示近期可能存在未导入出货批次，已映射为「录入错误」，请先核查导入中心再定损耗";
                 conf = new BigDecimal("0.78");
             } else if (diff.signum() < 0) {
-                recReason = StrUtil.blankToDefault(it.getDiffReason(), "吞货掉货");
-                recClaim = "吞货掉货".equals(recReason) || "被盗".equals(recReason);
+                String existing = StrUtil.trimToEmpty(it.getDiffReason());
+                recReason = StocktakeItem.VALID_REASONS.contains(existing) ? existing : StocktakeItem.REASON_SWALLOW;
+                recClaim = StocktakeItem.REASON_SWALLOW.equals(recReason) || StocktakeItem.REASON_THEFT.equals(recReason);
                 evidence = recClaim ? "排除近7天线下补录与错账后仍盘亏，建议第4步同步发起索赔" : "请结合现场货道检查确认具体原因";
                 conf = new BigDecimal("0.72");
             } else {
-                recReason = "错账";
-                evidence = "实盘多于账面(盘盈+" + diff + ")，多为前期漏录补货或赠品混放";
+                recReason = StocktakeItem.REASON_COUNT_ERROR;
+                evidence = "实盘多于账面(盘盈+" + diff + ")，多为前期漏录补货、赠品混放或复盘误差";
                 conf = new BigDecimal("0.76");
             }
 
@@ -193,7 +197,7 @@ public class StocktakeAiAssistService {
                     .build(), force);
             callId = gw.getCall().getId();
             model = gw.getCall().getModel();
-            if (StrUtil.isNotBlank(gw.getCall().getOutputText()) && !"degraded".equals(model) && !StrUtil.startWith(model, "mock")) {
+            if (StrUtil.isNotBlank(gw.getCall().getOutputText()) && !gw.isDegraded() && !StrUtil.startWith(model, "mock")) {
                 summaryDraft = gw.getCall().getOutputText();
             }
         }
@@ -236,7 +240,7 @@ public class StocktakeAiAssistService {
                 hint.put("note", "连续过期报损：建议把机内上限从 " + cur + " 预览下调至 " + suggested + "（仅预览，需人工确认生效）");
                 paramHints.add(hint);
             }
-        } catch (RuntimeException ignore) {}
+        } catch (RuntimeException ex) { log.warn("[StocktakeAiAssist] 过期损耗回查降级跳过: {}", ex.getMessage()); }
 
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("insight", insight);
@@ -261,11 +265,11 @@ public class StocktakeAiAssistService {
     }
 
     private String inferReason(String text, boolean isLoss) {
-        if (text.contains("吞货") || text.contains("掉货") || text.contains("卡货")) return "吞货掉货";
-        if (text.contains("过期") || text.contains("变质") || text.contains("破损")) return "过期报损";
-        if (text.contains("被盗") || text.contains("偷")) return "被盗";
-        if (text.contains("线下") || text.contains("直转")) return "未记线下";
-        if (text.contains("漏导")) return "漏导账";
-        return isLoss ? "吞货掉货" : "错账";
+        if (text.contains("吞货") || text.contains("掉货") || text.contains("卡货")) return StocktakeItem.REASON_SWALLOW;
+        if (text.contains("过期") || text.contains("变质") || text.contains("破损")) return StocktakeItem.REASON_EXPIRE;
+        if (text.contains("被盗") || text.contains("偷")) return StocktakeItem.REASON_THEFT;
+        if (text.contains("线下") || text.contains("直转") || text.contains("漏导") || text.contains("录入") || text.contains("错账")) return StocktakeItem.REASON_INPUT_ERROR;
+        if (text.contains("盘错") || text.contains("数错") || text.contains("盘点")) return StocktakeItem.REASON_COUNT_ERROR;
+        return isLoss ? StocktakeItem.REASON_SWALLOW : StocktakeItem.REASON_COUNT_ERROR;
     }
 }

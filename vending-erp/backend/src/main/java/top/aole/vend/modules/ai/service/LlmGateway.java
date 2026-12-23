@@ -1,6 +1,7 @@
 package top.aole.vend.modules.ai.service;
 
 import cn.hutool.core.util.StrUtil;
+import cn.hutool.crypto.digest.DigestUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import lombok.Builder;
 import lombok.Data;
@@ -57,6 +58,12 @@ public class LlmGateway {
     public static class GatewayResult {
         LlmCallLog call;
         boolean cacheHit;
+
+        /** 是否处于降级态(8200不可达/调用异常回退规则草稿) */
+        public boolean isDegraded() {
+            if (call == null) return false;
+            return "降级".equals(call.getCallStatus()) || StrUtil.startWith(call.getModel(), "degraded");
+        }
     }
 
     public GatewayResult invoke(LlmTask task, boolean force) {
@@ -170,8 +177,10 @@ public class LlmGateway {
     private LlmCallLog persistLog(LlmTask task, String idemKey, String modelLabel, String outputText,
                                   String callStatus, Integer tokensIn, Integer tokensOut, int durationMs) {
         LlmCallLog call = new LlmCallLog();
-        call.setScene(StrUtil.blankToDefault(task.getSceneLabel(), task.getScene().getLabel()));
-        call.setModel(modelLabel);
+        String rawScene = StrUtil.blankToDefault(task.getSceneLabel(), task.getScene().getLabel());
+        call.setScene(rawScene.length() > 32 ? rawScene.substring(0, 32) : rawScene);
+        String safeModel = StrUtil.nullToEmpty(modelLabel);
+        call.setModel(safeModel.length() > 64 ? safeModel.substring(0, 64) : safeModel);
         call.setPromptFingerprint(task.getPromptFingerprint());
         call.setIdempotentKey(idemKey);
         call.setCacheHit(0);
@@ -189,13 +198,18 @@ public class LlmGateway {
     }
 
     public String idempotentKey(AiScenes scene, String bizKey) {
-        return scene.getKey() + ":" + bizKey + ":" + LocalDate.now();
+        String raw = scene.getKey() + ":" + StrUtil.nullToEmpty(bizKey) + ":" + LocalDate.now();
+        if (raw.length() <= 128) {
+            return raw;
+        }
+        return scene.getKey() + ":h:" + DigestUtil.sha256Hex(raw).substring(0, 32) + ":" + LocalDate.now();
     }
 
     private LlmCallLog findCached(String idemKey) {
         return llmCallLogMapper.selectOne(new LambdaQueryWrapper<LlmCallLog>()
                 .eq(LlmCallLog::getIdempotentKey, idemKey)
                 .ne(LlmCallLog::getCallStatus, "失败")
+                .ne(LlmCallLog::getCallStatus, "降级")
                 .orderByDesc(LlmCallLog::getId)
                 .last("LIMIT 1"));
     }

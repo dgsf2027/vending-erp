@@ -89,12 +89,16 @@ public class CredentialOcrService {
     private final Map<String, TempVoucher> tempStore = new ConcurrentHashMap<>();
     private final Map<String, String> recentShaRegistry = new ConcurrentHashMap<>();
 
+    private static final int MAX_TEMP_ENTRIES = 32;
+    private static final long MAX_TEMP_TOTAL_BYTES = 32L * 1024 * 1024;
+
     @Data
     private static class TempVoucher {
         private String token;
         private String fileName;
         private byte[] content;
         private String sha256;
+        private String uploader;
         private LocalDateTime createdAt;
     }
 
@@ -176,7 +180,7 @@ public class CredentialOcrService {
                         .build(), bytes, mime, force);
                 callId = gw.getCall().getId();
                 cacheHit = gw.isCacheHit();
-                if ("degraded".equals(gw.getCall().getModel()) || StrUtil.isBlank(gw.getCall().getOutputText())) {
+                if (gw.isDegraded() || StrUtil.isBlank(gw.getCall().getOutputText())) {
                     extracted = mockExtract(att);
                     source = "degraded";
                 } else {
@@ -217,6 +221,10 @@ public class CredentialOcrService {
      * 绝不抛 500 赶走用户,8200 不可用自动切「左侧原图对照 + 右侧手填」降级态。
      */
     public VoucherPreviewResp previewVoucher(MultipartFile file, String rawText) {
+        return previewVoucher(file, rawText, "未知操作人");
+    }
+
+    public VoucherPreviewResp previewVoucher(MultipartFile file, String rawText, String uploader) {
         boolean hasFile = file != null && !file.isEmpty();
         String sanitizedText = AiPiiSanitizer.sanitize(StrUtil.trimToEmpty(rawText));
         if (!hasFile && sanitizedText.isEmpty()) {
@@ -250,8 +258,10 @@ public class CredentialOcrService {
             tv.setFileName(fileName);
             tv.setContent(fileBytes);
             tv.setSha256(sha);
+            tv.setUploader(StrUtil.blankToDefault(uploader, "未知操作人"));
             tv.setCreatedAt(LocalDateTime.now());
             evictExpiredTemp();
+            enforceTempCapacity(fileBytes.length);
             tempStore.put(token, tv);
 
             resp.setTempToken(token);
@@ -322,7 +332,7 @@ public class CredentialOcrService {
                     .fallbackText("")
                     .build(), false);
             resp.setLlmCallId(gw.getCall().getId());
-            if ("degraded".equals(gw.getCall().getModel())) {
+            if (gw.isDegraded()) {
                 resp.setDegraded(true);
                 resp.setSourceMode("degraded");
                 resp.setDegradedReason("AI 中台暂不可用，已用本地规则 0ms 拆好草稿");
@@ -356,6 +366,11 @@ public class CredentialOcrService {
         TempVoucher tv = tempStore.get(tempToken);
         if (tv == null) {
             throw new BizException("暂存凭证已过期，请重新上传凭证");
+        }
+        String op = StrUtil.blankToDefault(operator, "未知操作人");
+        if (StrUtil.isNotBlank(tv.getUploader()) && !"未知操作人".equals(tv.getUploader())
+                && !"未知操作人".equals(op) && !tv.getUploader().equals(op)) {
+            throw new BizException("暂存凭证归属校验失败:只能由上传人本人绑定");
         }
         Long attId = attachmentService.upload(refType, refId, attType, tv.getFileName(), tv.getContent(), userId, operator);
         if (StrUtil.isNotBlank(tv.getSha256())) {
@@ -549,22 +564,29 @@ public class CredentialOcrService {
     }
 
     private void checkCashFlowDuplicateAndHardStop(VoucherPreviewResp r) {
-        // 60 天内同金额同日期流水查重
+        // 60 天内同金额同日期流水查重(按目标日期精确区间查SQL,避免全局 LIMIT 200 漏查)
         if (!r.isDuplicateWarning() && r.getAmount() != null && StrUtil.isNotBlank(r.getBizDate())) {
-            LocalDateTime since = LocalDateTime.now().minusDays(60);
-            List<CashFlow> recent = cashFlowMapper.selectList(new LambdaQueryWrapper<CashFlow>()
-                    .ge(CashFlow::getBizTime, since)
-                    .orderByDesc(CashFlow::getId)
-                    .last("LIMIT 200"));
-            for (CashFlow cf : recent) {
-                if (cf.getAmount() != null && cf.getBizTime() != null
-                        && cf.getBizTime().toLocalDate().toString().equals(r.getBizDate())
-                        && cf.getAmount().subtract(r.getAmount()).abs().compareTo(new BigDecimal("0.01")) <= 0) {
-                    r.setDuplicateWarning(true);
-                    r.setDuplicateReason("近60天内同日期(" + r.getBizDate() + ")已存在同金额 ¥"
-                            + cf.getAmount() + " 流水(" + cf.getFlowNo() + " · " + cf.getCategory() + "),请核实防重复记账");
-                    break;
+            try {
+                LocalDate targetDate = LocalDate.parse(r.getBizDate());
+                if (!targetDate.isBefore(LocalDate.now().minusDays(60))) {
+                    LocalDateTime dayStart = targetDate.atStartOfDay();
+                    LocalDateTime dayEnd = targetDate.plusDays(1).atStartOfDay();
+                    List<CashFlow> sameDay = cashFlowMapper.selectList(new LambdaQueryWrapper<CashFlow>()
+                            .ge(CashFlow::getBizTime, dayStart)
+                            .lt(CashFlow::getBizTime, dayEnd)
+                            .orderByDesc(CashFlow::getId));
+                    for (CashFlow cf : sameDay) {
+                        if (cf.getAmount() != null
+                                && cf.getAmount().subtract(r.getAmount()).abs().compareTo(new BigDecimal("0.01")) <= 0) {
+                            r.setDuplicateWarning(true);
+                            r.setDuplicateReason("近60天内同日期(" + r.getBizDate() + ")已存在同金额 ¥"
+                                    + cf.getAmount() + " 流水(" + cf.getFlowNo() + " · " + cf.getCategory() + "),请核实防重复记账");
+                            break;
+                        }
+                    }
                 }
+            } catch (RuntimeException ignore) {
+                // 非标准日期格式不阻断
             }
         }
         if (r.isDuplicateWarning()) {
@@ -608,6 +630,31 @@ public class CredentialOcrService {
         if (bytes == null || bytes.length == 0) return "";
         String ascii = new String(bytes, StandardCharsets.ISO_8859_1);
         return ascii.length() > 4000 ? ascii.substring(0, 4000) : ascii;
+    }
+
+    private void enforceTempCapacity(int incomingBytes) {
+        while (tempStore.size() >= MAX_TEMP_ENTRIES
+                || totalTempBytes() + incomingBytes > MAX_TEMP_TOTAL_BYTES) {
+            String oldestKey = null;
+            LocalDateTime oldestAt = null;
+            for (Map.Entry<String, TempVoucher> e : tempStore.entrySet()) {
+                LocalDateTime t = e.getValue().getCreatedAt();
+                if (oldestAt == null || (t != null && t.isBefore(oldestAt))) {
+                    oldestAt = t;
+                    oldestKey = e.getKey();
+                }
+            }
+            if (oldestKey == null) break;
+            tempStore.remove(oldestKey);
+        }
+    }
+
+    private long totalTempBytes() {
+        long sum = 0L;
+        for (TempVoucher tv : tempStore.values()) {
+            if (tv.getContent() != null) sum += tv.getContent().length;
+        }
+        return sum;
     }
 
     private void evictExpiredTemp() {

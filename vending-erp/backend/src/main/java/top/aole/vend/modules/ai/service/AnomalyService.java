@@ -65,6 +65,9 @@ public class AnomalyService {
         detectSalesSwing(list);
         detectStocktakeDiff(list);
         detectSettleDiff(list);
+        detectClearanceStagnant(list);
+        detectPriceSurge(list);
+        detectStockout24h(list);
         return list;
     }
 
@@ -256,11 +259,11 @@ public class AnomalyService {
                             + "FROM yc_vend_product p "
                             + "JOIN (SELECT i.product_id, i.unit_price, ROW_NUMBER() OVER (PARTITION BY i.product_id ORDER BY h.biz_date DESC, i.id DESC) rn "
                             + "      FROM yc_vend_doc_item i JOIN yc_vend_doc_head h ON h.id=i.doc_id "
-                            + "      WHERE h.doc_type='采购入库单' AND h.doc_status='已确认' AND h.is_deleted=0 AND i.is_deleted=0 AND i.unit_price > 0) d1 "
+                            + "      WHERE h.doc_type='采购入库' AND h.doc_status IN ('已确认','待结算','已结算','已完成') AND h.biz_date >= DATE_SUB(CURDATE(), INTERVAL 60 DAY) AND h.is_deleted=0 AND i.is_deleted=0 AND i.unit_price > 0) d1 "
                             + "  ON d1.product_id=p.id AND d1.rn=1 "
                             + "JOIN (SELECT i.product_id, i.unit_price, ROW_NUMBER() OVER (PARTITION BY i.product_id ORDER BY h.biz_date DESC, i.id DESC) rn "
                             + "      FROM yc_vend_doc_item i JOIN yc_vend_doc_head h ON h.id=i.doc_id "
-                            + "      WHERE h.doc_type='采购入库单' AND h.doc_status='已确认' AND h.is_deleted=0 AND i.is_deleted=0 AND i.unit_price > 0) d2 "
+                            + "      WHERE h.doc_type='采购入库' AND h.doc_status IN ('已确认','待结算','已结算','已完成') AND h.biz_date >= DATE_SUB(CURDATE(), INTERVAL 60 DAY) AND h.is_deleted=0 AND i.is_deleted=0 AND i.unit_price > 0) d2 "
                             + "  ON d2.product_id=p.id AND d2.rn=2 "
                             + "WHERE p.is_deleted=0 AND d2.unit_price > 0 AND (d1.unit_price - d2.unit_price) / d2.unit_price > 0.20 "
                             + "LIMIT 10");

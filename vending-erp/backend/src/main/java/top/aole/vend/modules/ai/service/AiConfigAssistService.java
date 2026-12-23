@@ -43,8 +43,8 @@ import java.util.regex.Pattern;
 @RequiredArgsConstructor
 public class AiConfigAssistService {
 
-    private static final Pattern DESTRUCTIVE = Pattern.compile("(清空|清数据|删除销售|删库|drop\\s+table|truncate)", Pattern.CASE_INSENSITIVE);
-    private static final Pattern CYCLE_PAT = Pattern.compile("(?:周期|补货周期|R)\\s*(?:改为|改成|设为|调为|调到|变成)?\\s*(\\d{1,2})\\s*天?");
+    private static final Pattern DESTRUCTIVE = Pattern.compile("(清空|清数据|删除|清零|置零|重置|删库|delete\\s+from|drop\\s+table|truncate)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern CYCLE_PAT = Pattern.compile("(?:目标天数|补货周期|周期|R)\\s*(?:改为|改成|设为|调为|调到|变成)?\\s*(\\d{1,2})\\s*天?");
     private static final Pattern SVC_PCT_PAT = Pattern.compile("(?:服务水平|满足率)\\s*(?:提到|提高到|改为|改成|设为|调到|调为)?\\s*(\\d{2}(?:\\.\\d)?)\\s*%");
     private static final Pattern SVC_DEC_PAT = Pattern.compile("(?:服务水平|满足率)\\s*(?:提到|改为|改成|设为|调到)?\\s*(0\\.\\d{2})");
     private static final Pattern LEAD_PAT = Pattern.compile("(?:提前期|交期|L)\\s*(?:改为|改成|设为|调为)?\\s*(\\d{1,2}(?:\\.\\d)?)\\s*天?");
@@ -104,39 +104,38 @@ public class AiConfigAssistService {
             throw new BizException("未识别出具体参数项，请包含「服务水平/补货周期/提前期/临期预警」及目标数值");
         }
 
-        // 匹配作用范围: 特定商品 > 品类 > 全局
+        // 匹配作用范围(严格优先级): 特定商品 > 品类 > 全局
         List<Product> allOnSale = productMapper.selectList(
                 new LambdaQueryWrapper<Product>().eq(Product::getProductStatus, "在售"));
         List<Product> affected = new ArrayList<>();
         String scopeLabel = "全局默认";
         boolean isGlobal = true;
-        String matchedCat = null;
-        for (String cat : CATEGORIES) {
-            if (text.contains(cat)) {
-                matchedCat = cat;
-                break;
-            }
-        }
-        if (matchedCat != null) {
-            for (Product p : allOnSale) {
-                if (matchedCat.equals(p.getCategory())) affected.add(p);
-            }
-            scopeLabel = "品类:" + matchedCat;
-            isGlobal = false;
-        } else {
-            for (Product p : allOnSale) {
-                if (StrUtil.isNotBlank(p.getProductName()) && text.contains(p.getProductName())) {
+        for (Product p : allOnSale) {
+            if (StrUtil.isNotBlank(p.getProductName()) && text.contains(p.getProductName())) {
+                affected.add(p);
+            } else if (StrUtil.isNotBlank(p.getProductName())) {
+                String firstWord = p.getProductName().split("\\s+")[0];
+                if (firstWord.length() >= 2 && text.contains(firstWord)) {
                     affected.add(p);
-                } else if (StrUtil.isNotBlank(p.getProductName())) {
-                    // 匹配首词如 "东鹏特饮"
-                    String firstWord = p.getProductName().split("\\s+")[0];
-                    if (firstWord.length() >= 2 && text.contains(firstWord)) {
-                        affected.add(p);
-                    }
                 }
             }
-            if (!affected.isEmpty()) {
-                scopeLabel = affected.size() == 1 ? ("单品:" + affected.get(0).getProductName()) : ("多品(" + affected.size() + "个)");
+        }
+        if (!affected.isEmpty()) {
+            scopeLabel = affected.size() == 1 ? ("单品:" + affected.get(0).getProductName()) : ("多品(" + affected.size() + "个)");
+            isGlobal = false;
+        } else {
+            String matchedCat = null;
+            for (String cat : CATEGORIES) {
+                if (text.contains(cat)) {
+                    matchedCat = cat;
+                    break;
+                }
+            }
+            if (matchedCat != null) {
+                for (Product p : allOnSale) {
+                    if (matchedCat.equals(p.getCategory())) affected.add(p);
+                }
+                scopeLabel = "品类:" + matchedCat;
                 isGlobal = false;
             } else {
                 affected.addAll(allOnSale);
@@ -220,9 +219,14 @@ public class AiConfigAssistService {
         }
 
         BigDecimal capitalDelta = afterCapital.subtract(beforeCapital).setScale(2, RoundingMode.HALF_UP);
-        BigDecimal capitalDeltaPct = beforeCapital.signum() > 0
-                ? capitalDelta.multiply(new BigDecimal("100")).divide(beforeCapital, 1, RoundingMode.HALF_UP)
-                : BigDecimal.ZERO;
+        BigDecimal capitalDeltaPct;
+        if (beforeCapital.signum() > 0) {
+            capitalDeltaPct = capitalDelta.multiply(new BigDecimal("100")).divide(beforeCapital, 1, RoundingMode.HALF_UP);
+        } else if (afterCapital.signum() > 0) {
+            capitalDeltaPct = new BigDecimal("100.0");
+        } else {
+            capitalDeltaPct = BigDecimal.ZERO;
+        }
 
         List<String> hardStops = new ArrayList<>();
         if (isGlobal) hardStops.add("本次修改涉及【全局默认参数】，影响全仓未覆盖 SKU，须二次确认");
@@ -230,15 +234,27 @@ public class AiConfigAssistService {
         if (capitalDeltaPct.compareTo(new BigDecimal("30")) > 0) hardStops.add("预计备货资金增幅 +" + capitalDeltaPct + "% (>30% 阈值)，触发 T3 高危硬停");
         if (targetSvc.compareTo(new BigDecimal("0.99")) >= 0 || targetR > 30) hardStops.add("参数触及极端边界(服务水平≥99% 或 周期>30天)");
 
-        String ruleExplain = String.format("范围「%s」(共 %d 个在售品)：R=%d→%d天, 服务水平=%s→%s, L=%s→%s天, 临期=%d→%d天；预计总建议采购 %s→%s 件，备货资金变化 %s¥%s。",
+        boolean canSeeFinance = AiRoleGuard.isFinanceOrBoss(userRole);
+        if (!canSeeFinance) {
+            for (Map<String, Object> row : skuDiffs) {
+                row.remove("备货额变化");
+            }
+        }
+        String ruleExplain = canSeeFinance
+                ? String.format("范围「%s」(共 %d 个在售品)：R=%d→%d天, 服务水平=%s→%s, L=%s→%s天, 临期=%d→%d天；预计总建议采购 %s→%s 件，备货资金变化 %s¥%s。",
                 scopeLabel, affected.size(), curR, targetR, curSvc, targetSvc, curL, targetL, curExp, targetExp,
                 beforeQtyTotal.setScale(0, RoundingMode.HALF_UP), afterQtyTotal.setScale(0, RoundingMode.HALF_UP),
-                capitalDelta.signum() >= 0 ? "+" : "", capitalDelta);
+                capitalDelta.signum() >= 0 ? "+" : "", capitalDelta)
+                : String.format("范围「%s」(共 %d 个在售品)：R=%d→%d天, 服务水平=%s→%s, L=%s→%s天, 临期=%d→%d天；预计总建议采购 %s→%s 件(资金变动仅老板/财务可见)。",
+                scopeLabel, affected.size(), curR, targetR, curSvc, targetSvc, curL, targetL, curExp, targetExp,
+                beforeQtyTotal.setScale(0, RoundingMode.HALF_UP), afterQtyTotal.setScale(0, RoundingMode.HALF_UP));
 
         FactBundle bundle = FactBundle.builder().dataAsOf(asOf.toString()).build();
         bundle.putEvidence(EvidenceItem.builder()
                 .key("simSummary").label("改前 vs 改后试算汇总")
-                .value("采量 " + beforeQtyTotal.setScale(0, RoundingMode.HALF_UP) + "→" + afterQtyTotal.setScale(0, RoundingMode.HALF_UP) + " 件 · 资金 " + (capitalDelta.signum() >= 0 ? "+" : "") + "¥" + capitalDelta)
+                .value(canSeeFinance
+                        ? ("采量 " + beforeQtyTotal.setScale(0, RoundingMode.HALF_UP) + "→" + afterQtyTotal.setScale(0, RoundingMode.HALF_UP) + " 件 · 资金 " + (capitalDelta.signum() >= 0 ? "+" : "") + "¥" + capitalDelta)
+                        : ("采量 " + beforeQtyTotal.setScale(0, RoundingMode.HALF_UP) + "→" + afterQtyTotal.setScale(0, RoundingMode.HALF_UP) + " 件"))
                 .verdict(hardStops.isEmpty() ? "影响可控" : hardStops.get(0))
                 .source("ReplenishCalc.purchaseSuggest() 只读试算(零写库)").asOf(asOf.toString())
                 .formula("S = d̄×(R+L) + Z(服务水平)×σd×√(R+L)").rawRows(skuDiffs).minRole("ALL").build());
@@ -261,7 +277,7 @@ public class AiConfigAssistService {
                     .build(), force);
             callId = gw.getCall().getId();
             model = gw.getCall().getModel();
-            if (StrUtil.isNotBlank(gw.getCall().getOutputText()) && !"degraded".equals(model) && !StrUtil.startWith(model, "mock")) {
+            if (StrUtil.isNotBlank(gw.getCall().getOutputText()) && !gw.isDegraded() && !StrUtil.startWith(model, "mock")) {
                 ruleExplain = gw.getCall().getOutputText();
             }
         }
@@ -272,10 +288,12 @@ public class AiConfigAssistService {
         out.put("affectedSkuCount", affected.size());
         out.put("beforeQtyTotal", beforeQtyTotal.setScale(0, RoundingMode.HALF_UP));
         out.put("afterQtyTotal", afterQtyTotal.setScale(0, RoundingMode.HALF_UP));
-        out.put("beforeCapital", beforeCapital.setScale(2, RoundingMode.HALF_UP));
-        out.put("afterCapital", afterCapital.setScale(2, RoundingMode.HALF_UP));
-        out.put("capitalDelta", capitalDelta);
-        out.put("capitalDeltaPct", capitalDeltaPct);
+        if (canSeeFinance) {
+            out.put("beforeCapital", beforeCapital.setScale(2, RoundingMode.HALF_UP));
+            out.put("afterCapital", afterCapital.setScale(2, RoundingMode.HALF_UP));
+            out.put("capitalDelta", capitalDelta);
+            out.put("capitalDeltaPct", capitalDeltaPct);
+        }
         out.put("t3HardStop", !hardStops.isEmpty());
         out.put("hardStopReasons", hardStops);
         out.put("draftsToSave", draftsToSave);
@@ -284,7 +302,7 @@ public class AiConfigAssistService {
         out.put("evidenceMap", bundle.getEvidenceMap());
         out.put("llmCallId", callId);
         out.put("model", model);
-        out.put("bossAllowed", "老板".equals(StrUtil.blankToDefault(userRole, "老板").trim()));
+        out.put("bossAllowed", AiRoleGuard.isBoss(userRole));
         return out;
     }
 

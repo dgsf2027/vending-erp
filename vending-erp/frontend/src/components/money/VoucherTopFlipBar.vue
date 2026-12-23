@@ -5,6 +5,7 @@ import { aiApi, type VoucherPreviewResp } from '@/api/ai'
 import { listAccounts, type AccountRow } from '@/api/money'
 import { createExpense, EXPENSE_CATEGORIES } from '@/api/expense'
 import { createPayment, listBills, type BillRow } from '@/api/settle'
+import { pageSuppliers, type Supplier } from '@/api/basedata'
 import LlmTransparencyBadge from '@/components/ai/LlmTransparencyBadge.vue'
 import MockBadge from '@/components/ai/MockBadge.vue'
 
@@ -25,6 +26,7 @@ const emit = defineEmits<{
 
 const realAccounts = ref<AccountRow[]>([])
 const pendingBills = ref<BillRow[]>([])
+const suppliers = ref<Supplier[]>([])
 const rawText = ref('')
 const selectedFile = ref<File | null>(null)
 const previewUrl = ref<string | null>(null)
@@ -41,7 +43,7 @@ const draft = reactive({
   expenseCategory: '电费',
   amount: null as number | null,
   accountId: null as number | null,
-  bizDate: new Date().toISOString().slice(0, 10),
+  bizDate: new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date()),
   supplierId: null as number | null,
   billId: null as number | null,
   summary: '',
@@ -50,12 +52,14 @@ const draft = reactive({
 
 async function loadRefs() {
   try {
-    const [accts, bills] = await Promise.all([
+    const [accts, bills, supPage] = await Promise.all([
       listAccounts(),
       listBills({ status: '待付款' }).catch(() => [] as BillRow[]),
+      pageSuppliers({ current: 1, size: 200 }).catch(() => ({ records: [] as Supplier[] })),
     ])
     realAccounts.value = accts.filter((a) => !a.isVirtual && a.status === 1)
     pendingBills.value = bills
+    suppliers.value = supPage.records ?? []
   } catch {
     // 静默兜底,避免影响主页面加载
   }
@@ -104,6 +108,8 @@ async function runPreview() {
     } else {
       ElMessage.success(`已起草「${r.docKindLabel}」草稿，请核对 🟡 金额与账户后提交`)
     }
+  } catch (e: unknown) {
+    ElMessage.error((e as Error)?.message || '凭证识别失败，请对照原图手填')
   } finally {
     parsing.value = false
   }
@@ -272,6 +278,13 @@ function resetBar() {
               <label>支出类别 <span class="st-g">🟢</span></label>
               <el-select v-model="draft.expenseCategory" size="small" @change="touched.add('expenseCategory')">
                 <el-option v-for="c in EXPENSE_CATEGORIES" :key="c" :label="c" :value="c" />
+              </el-select>
+            </div>
+
+            <div v-if="draft.docKind === 'payment'" class="vch-field amber-box">
+              <label>付款供应商 <span class="st-a">🟡必选</span></label>
+              <el-select v-model="draft.supplierId" size="small" filterable placeholder="选择供应商(支持直接预付)" @change="touched.add('supplierId')">
+                <el-option v-for="s in suppliers" :key="s.id" :label="s.supplierName" :value="s.id!" />
               </el-select>
             </div>
 

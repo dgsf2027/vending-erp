@@ -196,7 +196,7 @@ async function save() {
   <el-dialog
     :model-value="props.visible"
     :title="isEdit ? `编辑商品 · ${form.skuCode}` : '新建商品'"
-    width="680px"
+    width="min(680px, 94vw)"
     append-to-body
     :close-on-click-modal="false"
     @update:model-value="(v: boolean) => emit('update:visible', v)"

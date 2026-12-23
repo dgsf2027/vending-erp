@@ -150,7 +150,7 @@ public class ProductSmartDraftService {
                     .fallbackText(fallbackJson)
                     .build(), false);
             resp.setLlmCallId(gw.getCall().getId());
-            if ("degraded".equals(gw.getCall().getModel())) {
+            if (gw.isDegraded()) {
                 resp.setDegraded(true);
                 resp.setDegradedReason("AI 中台暂不可用，已用本地规则 0ms 完成解析");
                 resp.setSourceMode("degraded");

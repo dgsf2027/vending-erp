@@ -518,4 +518,42 @@ h6.blk {
   align-items: center;
   gap: 4px 6px;
 }
+@media (max-width: 768px) {
+  .stat-grid {
+    grid-template-columns: repeat(2, 1fr);
+    gap: 8px;
+  }
+  .two-col {
+    grid-template-columns: 1fr;
+  }
+  .kv {
+    grid-template-columns: 90px 1fr;
+  }
+  .stat,
+  .two-col > * {
+    min-width: 0;
+  }
+}
+
+@media (max-width: 768px) {
+  .ledger-page {
+    max-width: 100%;
+    overflow-x: hidden;
+  }
+  .ledger-title {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+  .ledger-title > span {
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
+  .ledger-card,
+  .ledger-note,
+  .el-card {
+    max-width: 100%;
+    min-width: 0;
+    overflow-x: auto;
+  }
+}
 </style>

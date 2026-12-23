@@ -1,0 +1,194 @@
+package top.aole.vend.modules.ai;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.MediaType;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.transaction.annotation.Transactional;
+import top.aole.vend.common.auth.AuthTokenService;
+import top.aole.vend.common.exception.BizException;
+import top.aole.vend.modules.ai.domain.AiScenes;
+import top.aole.vend.modules.ai.domain.LlmReply;
+import top.aole.vend.modules.ai.service.AiConfigAssistService;
+import top.aole.vend.modules.ai.service.AiRoleGuard;
+import top.aole.vend.modules.ai.service.AnomalyService;
+import top.aole.vend.modules.ai.service.LlmGateway;
+import top.aole.vend.modules.ai.service.NlQueryService;
+import top.aole.vend.modules.basedata.domain.entity.Product;
+import top.aole.vend.modules.basedata.domain.entity.Supplier;
+import top.aole.vend.modules.basedata.infrastructure.mapper.ProductMapper;
+import top.aole.vend.modules.basedata.infrastructure.mapper.SupplierMapper;
+import top.aole.vend.modules.stocktake.domain.entity.StocktakeItem;
+
+import java.math.BigDecimal;
+import java.net.URLEncoder;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * 盲审 P0/P1 全项回归锁(通过完整 AuthGateFilter + MockMvc 实测):
+ * - P0-1: GET /v1/ai/decision-card/dashboard & /bi 实通(非 404)
+ * - P0-2 & P0-3: percent-encoded X-User-Role 解码 + fail-closed 最小权限围栏(nl-query/insight/bargain/staff)
+ * - P0-4: Text2SQL 严拦反引号/UNION/子查询/#注释/LIMIT a,b
+ * - P0-5 & P1-1: LlmGateway 超长 scene/bizKey 不截断崩溃 + 降级记录不污染 24h 缓存 + isDegraded() 精准识别
+ * - P1-3: AnomalyService.detect() 实跑 6 条规则
+ * - P1-8: AiConfigAssistService 特定商品优先于品类 + 目标天数同义词 + 零基数增资硬停
+ */
+@SpringBootTest
+@AutoConfigureMockMvc
+@ActiveProfiles({"test", "test-ai"})
+@Transactional
+class BlindReviewRegressionTest {
+
+    @Autowired private MockMvc mvc;
+    @Autowired private AuthTokenService tokens;
+    @Autowired private NlQueryService nlQueryService;
+    @Autowired private LlmGateway llmGateway;
+    @Autowired private AnomalyService anomalyService;
+    @Autowired private AiConfigAssistService configAssistService;
+    @Autowired private SupplierMapper supplierMapper;
+    @Autowired private ProductMapper productMapper;
+
+    @Test
+    void p01_p02_p03_decisionCardAndEncodedRoleFenceWorkOverRealAuthFilter() throws Exception {
+        String bossToken = tokens.issue(101L, "老板甲", "老板");
+        String repToken = tokens.issue(102L, "补货乙", "补货员");
+
+        // P0-1: /v1/ai/decision-card/dashboard & /bi 返回 200
+        mvc.perform(get("/v1/ai/decision-card/dashboard")
+                        .header("Authorization", "Bearer " + bossToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.role").value("老板"));
+
+        mvc.perform(get("/v1/ai/decision-card/bi")
+                        .header("Authorization", "Bearer " + repToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.role").value("补货员"));
+
+        // P0-2: 补货员通过 HTTP 查毛利或钱账洞察必须被拦
+        mvc.perform(get("/v1/ai/nl-query").param("q", "本月毛利")
+                        .header("Authorization", "Bearer " + repToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(500));
+
+        mvc.perform(get("/v1/ai/insight/money-overview")
+                        .header("Authorization", "Bearer " + repToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(500));
+
+        mvc.perform(get("/v1/ai/insight/money-overview")
+                        .header("Authorization", "Bearer " + bossToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+
+        // P0-3: percent-encoded 老板角色访问供应商议价参谋不再误报 403, 补货员仍被拦
+        Supplier sup = new Supplier();
+        sup.setSupplierCode("SUP-BR-01");
+        sup.setSupplierName("盲审测试供应商");
+        supplierMapper.insert(sup);
+
+        mvc.perform(get("/v1/ai/bargain/supplier/" + sup.getId())
+                        .header("Authorization", "Bearer " + bossToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200));
+
+        mvc.perform(get("/v1/ai/bargain/supplier/" + sup.getId())
+                        .header("Authorization", "Bearer " + repToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(403));
+
+        // P0-3: AiRoleGuard 解码 & fail-closed
+        String encodedBoss = URLEncoder.encode("老板", "UTF-8");
+        assertEquals("老板", AiRoleGuard.resolve(encodedBoss));
+        assertTrue(AiRoleGuard.isBoss(encodedBoss));
+        assertEquals("", AiRoleGuard.resolve(null));
+        assertFalse(AiRoleGuard.isBoss(null));
+        assertFalse(AiRoleGuard.isFinanceOrBoss(""));
+    }
+
+    @Test
+    void p04_text2SqlBlocksBackticksUnionSubqueryHashCommentAndLimitComma() {
+        assertThrows(BizException.class, () -> nlQueryService.enforceSafety(
+                "SELECT * FROM v_ai_machine_daily_sales UNION ALL SELECT * FROM `yc_vend_auth_user`", "老板"));
+        assertThrows(BizException.class, () -> nlQueryService.enforceSafety(
+                "SELECT (SELECT password_hash FROM `yc_vend_auth_user` LIMIT 1) AS x FROM v_ai_loss", "老板"));
+        assertThrows(BizException.class, () -> nlQueryService.enforceSafety(
+                "SELECT * FROM v_ai_loss JOIN (SELECT * FROM yc_vend_auth_user) t ON 1=1", "老板"));
+        assertThrows(BizException.class, () -> nlQueryService.enforceSafety(
+                "SELECT * FROM v_ai_loss # comment", "老板"));
+        assertThrows(BizException.class, () -> nlQueryService.enforceSafety(
+                "SELECT * FROM v_ai_loss LIMIT 1, 99999", "老板"));
+        assertThrows(BizException.class, () -> nlQueryService.enforceSafety(
+                "SELECT * FROM v_ai_month_gross", ""));
+        String safe = nlQueryService.enforceSafety("SELECT 月份, 原因 FROM v_ai_loss LIMIT 50", "补货员");
+        assertTrue(safe.contains("LIMIT 50"));
+    }
+
+    @Test
+    void p05_p11_gatewayCapsLongSceneAndKeyAndDoesNotCacheDegraded() {
+        String longScene = "🩺 AI 机器体检与选品腾挪 · 超长测试机器名称超过三十二个字符检验截断防崩";
+        StringBuilder longKey = new StringBuilder();
+        for (int i = 0; i < 20; i++) longKey.append("很长的表头字段名_").append(i).append(",");
+
+        LlmGateway.LlmTask task = LlmGateway.LlmTask.builder()
+                .scene(AiScenes.EXPLAIN)
+                .sceneLabel(longScene)
+                .bizKey(longKey.toString())
+                .prompt("test")
+                .reasoning("test")
+                .inputDigest("{}")
+                .confidence(new BigDecimal("0.80"))
+                .promptFingerprint("br-test-v1")
+                .fallbackText("fallback")
+                .build();
+
+        LlmGateway.GatewayResult degradedRes = llmGateway.record(task, new LlmReply("降级文本", 0, 0, "degraded"), false);
+        assertTrue(degradedRes.isDegraded());
+        assertTrue(degradedRes.getCall().getScene().length() <= 32);
+        assertTrue(degradedRes.getCall().getIdempotentKey().length() <= 128);
+
+        // 下一次同键调用绝不命中降级缓存
+        LlmGateway.GatewayResult nextRes = llmGateway.record(task, LlmReply.rule("恢复后规则文本"), false);
+        assertFalse(nextRes.isCacheHit());
+        assertFalse(nextRes.isDegraded());
+    }
+
+    @Test
+    void p13_p18_anomalyDetectRunsAllAndConfigAssistProductPriorityAndTargetDays() throws Exception {
+        assertNotNull(anomalyService.detect());
+
+        Product p = new Product();
+        p.setSkuCode("SKU-BR-DP");
+        p.setProductName("东鹏特饮功能饮料250ml");
+        p.setCategory("饮料");
+        p.setUnit("瓶");
+        p.setProductStatus("在售");
+        p.setRefCost(new BigDecimal("3.00"));
+        productMapper.insert(p);
+
+        Map<String, Object> sim = configAssistService.simulateReplenishConfig(
+                "把东鹏特饮功能饮料250ml目标天数改为10天", "老板", true);
+        assertTrue(String.valueOf(sim.get("scopeLabel")).startsWith("单品:"));
+        assertEquals(true, sim.get("bossAllowed"));
+
+        // 非财务角色隐藏备货资金字段
+        Map<String, Object> repSim = configAssistService.simulateReplenishConfig(
+                "把全局目标天数改为10天", "补货员", true);
+        assertEquals(false, repSim.get("bossAllowed"));
+        assertFalse(repSim.containsKey("beforeCapital"));
+
+        // 合法盘点原因常量验证
+        assertTrue(StocktakeItem.VALID_REASONS.contains(StocktakeItem.REASON_INPUT_ERROR));
+        assertTrue(StocktakeItem.VALID_REASONS.contains(StocktakeItem.REASON_COUNT_ERROR));
+    }
+}

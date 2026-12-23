@@ -44,7 +44,7 @@ public class DashboardDecisionService {
     private final LlmProperties llmProperties;
 
     public Map<String, Object> dashboardCard(String month, String userRole, boolean force) {
-        String role = StrUtil.isBlank(userRole) ? "老板" : userRole.trim();
+        String role = AiRoleGuard.resolve(userRole);
         DashboardDtos.DashboardResp dash = dashboardOverviewService.overview(DashboardOverviewService.SCOPE_MONTH, month);
         MoneyLightsService.MoneyLightsResp lights = moneyLightsService.lights();
         List<AnomalyService.Anomaly> anomalies = anomalyService.detect();
@@ -99,23 +99,23 @@ public class DashboardDecisionService {
                 .formula("销量骤变 / 盘差>¥50 / 结算差 / 清仓>30天 / 涨价>20% / 24h售罄")
                 .deepLink("/bi").minRole("ALL").build());
 
-        // 亮点 Top 机器
+        boolean canSeeFinance = FactRefValidator.canView("FINANCE", role);
+        // 亮点 Top 机器(非财务角色严禁透出实收与毛利金额)
         String topMachineName = "暂无";
         if (dash.getMachines() != null && !dash.getMachines().isEmpty()) {
             DashboardDtos.DashboardMachineRow top = dash.getMachines().get(0);
             topMachineName = top.getName();
             bundle.putEvidence(EvidenceItem.builder()
                     .key("topMachine").label("本月销冠点位")
-                    .value(top.getName() + " (¥" + fmt(nz(top.getSalesAmt())) + ")")
-                    .verdict("毛利 ¥" + fmt(nz(top.getGrossProfit())))
+                    .value(canSeeFinance ? (top.getName() + " (¥" + fmt(nz(top.getSalesAmt())) + ")") : top.getName())
+                    .verdict(canSeeFinance ? ("毛利 ¥" + fmt(nz(top.getGrossProfit()))) : "动销排行第 1 名")
                     .source("DashboardOverviewService.machines").asOf(asOf)
-                    .formula("按当月实收降序第 1 名")
+                    .formula(canSeeFinance ? "按当月实收降序第 1 名" : "按当月动销排行第 1 名")
                     .deepLink(top.getMachineId() != null ? "/machines/" + top.getMachineId() : "/dashboard")
                     .minRole("ALL").build());
         }
 
         List<ConclusionItem> rawConclusions = new ArrayList<>();
-        boolean canSeeFinance = FactRefValidator.canView("FINANCE", role);
         if (canSeeFinance) {
             rawConclusions.add(ConclusionItem.builder()
                     .kind("overview").title("整体状态")
@@ -170,7 +170,7 @@ public class DashboardDecisionService {
     }
 
     public Map<String, Object> biCard(String month, String userRole, boolean force) {
-        String role = StrUtil.isBlank(userRole) ? "老板" : userRole.trim();
+        String role = AiRoleGuard.resolve(userRole);
         BiDtos.QuadrantResp quad = biService.quadrant(month);
         BiDtos.StockoutLossResp loss = biService.stockoutLoss(month);
 
@@ -265,7 +265,7 @@ public class DashboardDecisionService {
                     .build(), force);
             callId = gw.getCall().getId();
             model = gw.getCall().getModel();
-            if ("degraded".equals(model)) {
+            if (gw.isDegraded()) {
                 degraded = true;
             } else if (StrUtil.isNotBlank(gw.getCall().getOutputText()) && !StrUtil.startWith(model, "mock")) {
                 finalSummary = gw.getCall().getOutputText();

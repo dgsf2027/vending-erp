@@ -5,6 +5,7 @@ import {
   confirmAliasPending,
   ignoreAliasPending,
   pageAliasPending,
+  revokeAutoAliasPending,
   type AliasPending,
 } from '@/api/basedata'
 import ProductSelect from './ProductSelect.vue'
@@ -26,6 +27,8 @@ const batching = ref(false)
 const chosen = ref<Record<number, number | null>>({})
 const suggestMode = ref<string | null>(null)
 const aliasPolicy = ref<AiPolicyRow | null>(null)
+const statusFilter = ref<'待绑定' | '已绑定'>('待绑定')
+const drawerSize = computed(() => (typeof window !== 'undefined' && window.innerWidth < 768 ? '95%' : '720px'))
 
 const highConfBarcodeRows = computed(() =>
   rows.value.filter(
@@ -37,7 +40,7 @@ async function load() {
   loading.value = true
   try {
     const [page, policies] = await Promise.all([
-      pageAliasPending({ current: 1, size: 50, pendingStatus: '待绑定' }),
+      pageAliasPending({ current: 1, size: 50, pendingStatus: statusFilter.value }),
       aiApi.policies().catch(() => [] as AiPolicyRow[]),
     ])
     rows.value = page.records
@@ -126,20 +129,42 @@ async function ignore(row: AliasPending) {
   await load()
   emit('changed')
 }
+
+async function revokeAuto(row: AliasPending) {
+  try {
+    await ElMessageBox.confirm(
+      `确认在 24h 窗口内撤销「${row.aliasName}」的 AI-T0 自动归集并记入推翻反哺？`,
+      '撤销 24h AI 自动归集',
+      { type: 'warning' },
+    )
+    await revokeAutoAliasPending(row.id)
+    ElMessage.success(`已撤销「${row.aliasName}」的自动归集并恢复待绑定队列`)
+    await load()
+    emit('changed')
+  } catch (e: unknown) {
+    if (e !== 'cancel' && (e as { message?: string })?.message) {
+      ElMessage.error((e as Error).message)
+    }
+  }
+}
 </script>
 
 <template>
   <el-drawer
     :model-value="props.visible"
     title="⚠️ 待绑别名队列(不绑毛利算不准)"
-    size="720px"
+    :size="drawerSize"
     @update:model-value="(v: boolean) => emit('update:visible', v)"
   >
     <p class="mini" style="margin-top: 0">
       导入出货明细遇到不认识的「后台编号+条码」会进这里;<b>系统给建议,你只点确认</b>。无条码项强制人工核对（T3 硬停），严禁按纯名称自动归集。
     </p>
     <div class="flex items-center gap-8px flex-wrap" style="margin-bottom: 8px">
-      <el-button size="small" type="primary" plain :loading="suggesting" @click="genSuggest">
+      <el-radio-group v-model="statusFilter" size="small" @change="load">
+        <el-radio-button value="待绑定">待绑定</el-radio-button>
+        <el-radio-button value="已绑定">已绑定(24h撤销)</el-radio-button>
+      </el-radio-group>
+      <el-button v-if="statusFilter === '待绑定'" size="small" type="primary" plain :loading="suggesting" @click="genSuggest">
         🤖 生成归集建议
       </el-button>
       <el-button
@@ -174,7 +199,7 @@ async function ignore(row: AliasPending) {
           >
             {{ Number(row.aiConfidence) >= 0.9 ? '🟢高置信' : '🟡待核对' }} {{ Math.round(Number(row.aiConfidence) * 100) }}%
           </span>
-          <LlmTransparencyBadge v-if="row.llmCallId != null" :call-id="row.llmCallId" size="mini" />
+          <LlmTransparencyBadge v-if="row.llmCallId != null" :call-id="row.llmCallId" scene="alias_auto_bind" size="mini" />
         </template>
       </el-table-column>
       <el-table-column label="绑到商品" min-width="200">
@@ -182,10 +207,15 @@ async function ignore(row: AliasPending) {
           <ProductSelect v-model="chosen[row.id]" />
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="130">
+      <el-table-column label="操作" width="150">
         <template #default="{ row }">
-          <el-button type="primary" size="small" @click="confirm(row)">绑定 →</el-button>
-          <el-button link size="small" @click="ignore(row)">忽略</el-button>
+          <template v-if="statusFilter === '待绑定'">
+            <el-button type="primary" size="small" @click="confirm(row)">绑定 →</el-button>
+            <el-button link size="small" @click="ignore(row)">忽略</el-button>
+          </template>
+          <template v-else>
+            <el-button type="warning" plain size="small" @click="revokeAuto(row)">↩ 24h撤销</el-button>
+          </template>
         </template>
       </el-table-column>
       <template #empty>

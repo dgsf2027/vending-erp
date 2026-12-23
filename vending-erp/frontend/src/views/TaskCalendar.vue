@@ -68,6 +68,8 @@ async function runNlTaskDraft(preset?: string) {
   nlTaskLoading.value = true
   try {
     nlTaskDraft.value = await aiApi.draftRoutineTask(txt.trim(), false)
+  } catch (e: unknown) {
+    ElMessage.warning((e as Error)?.message || '任务起草失败')
   } finally {
     nlTaskLoading.value = false
   }

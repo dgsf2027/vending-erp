@@ -1,7 +1,7 @@
 -- AI-First P0-1: 人工推翻反哺日志 + 场景放权与30天自动熔断策略表
 -- 仅在隔离测试库由 Flyway 自动预演；生产执行前须单独走 schema-migration 弹窗审批。
 
-CREATE TABLE yc_vend_ai_feedback (
+CREATE TABLE IF NOT EXISTS yc_vend_ai_feedback (
   id           bigint       NOT NULL AUTO_INCREMENT COMMENT '主键',
   tenant_id    varchar(64)  NOT NULL DEFAULT '000000' COMMENT '租户ID',
   scene        varchar(48)  NOT NULL COMMENT 'AI 场景键(如 alias_auto_bind/purchase_ocr/ocr/nlquery/pdca)',
@@ -21,7 +21,7 @@ CREATE TABLE yc_vend_ai_feedback (
   KEY idx_ai_fb_call (llm_call_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='AI人工推翻与反馈反哺记录(30天熔断统计源)';
 
-CREATE TABLE yc_vend_ai_policy (
+CREATE TABLE IF NOT EXISTS yc_vend_ai_policy (
   id                   bigint        NOT NULL AUTO_INCREMENT COMMENT '主键',
   tenant_id            varchar(64)   NOT NULL DEFAULT '000000' COMMENT '租户ID',
   scene                varchar(48)   NOT NULL COMMENT '受控场景键',
@@ -38,5 +38,5 @@ CREATE TABLE yc_vend_ai_policy (
   UNIQUE KEY uk_ai_policy_scene (tenant_id, scene)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='AI分级放权与自动熔断策略表(默认OFF安全关闭)';
 
-INSERT INTO yc_vend_ai_policy (tenant_id, scene, rollout_mode, revoke_window_hours, circuit_breaker_rate, min_samples, updated_by)
+INSERT IGNORE INTO yc_vend_ai_policy (tenant_id, scene, rollout_mode, revoke_window_hours, circuit_breaker_rate, min_samples, updated_by)
 VALUES ('000000', 'alias_auto_bind', 'OFF', 24, 0.1500, 5, 'system');

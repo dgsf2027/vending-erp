@@ -3,6 +3,7 @@ package top.aole.vend.modules.ai.service;
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.json.JSONUtil;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import top.aole.vend.common.exception.BizException;
@@ -36,6 +37,7 @@ import java.util.Map;
  * - 员工画像严禁绩效打分、惩罚或辞退措辞,仅做工作负荷与流程减负建议;
  * - 全量经 FactRefValidator 校验 + 24h 幂等 LlmGateway + 0ms 规则兜底。
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class EntityCheckupService {
@@ -143,7 +145,7 @@ public class EntityCheckupService {
                             + "  AND sr.biz_time >= DATE_SUB(NOW(), INTERVAL 28 DAY)) "
                             + "ORDER BY sl.slot_no LIMIT 8",
                     machineId, machineId);
-        } catch (RuntimeException ignore) {}
+        } catch (RuntimeException ex) { log.warn("[EntityCheckup] 辅助查询降级跳过: {}", ex.getMessage()); }
 
         // #8 选品腾挪: 同园区他机近 30 天热销但本机未绑定的高动销品 TOP-5(明确标“推算参考”)
         List<Map<String, Object>> pickCandidates = new ArrayList<>();
@@ -160,7 +162,7 @@ public class EntityCheckupService {
                             + "  AND sl.machine_id=? AND sl.product_id=p.id) "
                             + "GROUP BY p.id, p.product_name ORDER BY SUM(sr.qty) DESC LIMIT 5",
                     machineId, machineId);
-        } catch (RuntimeException ignore) {}
+        } catch (RuntimeException ex) { log.warn("[EntityCheckup] 辅助查询降级跳过: {}", ex.getMessage()); }
 
         FactBundle bundle = FactBundle.builder().dataAsOf(asOf).build();
         bundle.putEvidence(EvidenceItem.builder()
@@ -294,7 +296,7 @@ public class EntityCheckupService {
                             + "AND h.biz_date >= DATE_SUB(CURDATE(), INTERVAL 90 DAY) "
                             + "GROUP BY p.id, p.product_name ORDER BY SUM(i.amount) DESC LIMIT 8",
                     supplierId);
-        } catch (RuntimeException ignore) {}
+        } catch (RuntimeException ex) { log.warn("[EntityCheckup] 辅助查询降级跳过: {}", ex.getMessage()); }
 
         boolean sampleLow = skuPrices.isEmpty();
         BigDecimal total90d = BigDecimal.ZERO;
@@ -370,7 +372,7 @@ public class EntityCheckupService {
                     .build(), force);
             callId = gw.getCall().getId();
             model = gw.getCall().getModel();
-            if (StrUtil.isNotBlank(gw.getCall().getOutputText()) && !"degraded".equals(model) && !StrUtil.startWith(model, "mock")) {
+            if (StrUtil.isNotBlank(gw.getCall().getOutputText()) && !gw.isDegraded() && !StrUtil.startWith(model, "mock")) {
                 summary = gw.getCall().getOutputText();
             }
         }
@@ -390,7 +392,7 @@ public class EntityCheckupService {
     }
 
     private static String normRole(String r) {
-        return StrUtil.isBlank(r) ? "老板" : r.trim();
+        return AiRoleGuard.resolve(r);
     }
 
     private static BigDecimal nz(BigDecimal v) {

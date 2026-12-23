@@ -122,6 +122,13 @@ public class AiGovernanceService {
 
     public Map<String, Object> stats30d(String scene) {
         LocalDateTime since = LocalDateTime.now().minusDays(30);
+        AiPolicy policy = findPolicy(scene);
+        if (policy != null && AiPolicy.MODE_ENABLED.equals(policy.getRolloutMode())
+                && policy.getTrippedAt() != null && policy.getUpdateTime() != null
+                && policy.getUpdateTime().isAfter(policy.getTrippedAt())
+                && policy.getUpdateTime().isAfter(since)) {
+            since = policy.getUpdateTime();
+        }
         List<AiFeedback> rows = feedbackMapper.selectList(new LambdaQueryWrapper<AiFeedback>()
                 .eq(AiFeedback::getScene, scene)
                 .ge(AiFeedback::getCreateTime, since));

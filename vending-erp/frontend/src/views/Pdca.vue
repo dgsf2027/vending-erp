@@ -230,6 +230,8 @@ function defaultVerifyDate(): string {
 // P1-3 一句话大白话 AI 起草改进任务
 const nlDraftText = ref('')
 const nlDrafting = ref(false)
+const measureTouched = ref(false)
+let draftSeq = 0
 async function runNlPdcaDraft() {
   if (!nlDraftText.value.trim()) {
     ElMessage.warning('请输入要改进的问题，如“2号机老吞货，两周内损耗压到30元以下”')
@@ -252,7 +254,10 @@ async function runNlPdcaDraft() {
     if (!form.verifyDate) form.verifyDate = defaultVerifyDate()
     form.aiDraft = true
     form.llmCallId = res.llmCallId != null ? Number(res.llmCallId) : null
+    measureTouched.value = false
     ElMessage.success('AI 已起草改进措施与验证指标，请核对目标值后保存')
+  } catch (e: unknown) {
+    ElMessage.error((e as Error)?.message || 'AI 起草失败，可手动填写改进措施')
   } finally {
     nlDrafting.value = false
   }
@@ -285,6 +290,8 @@ async function draftFromScene(s: BoardScene) {
     llmCallId: null,
   })
   metricPreview.value = null
+  measureTouched.value = false
+  const seq = ++draftSeq
   dialogVisible.value = true
   if (metricKey) previewMetric()
   try {
@@ -294,7 +301,8 @@ async function draftFromScene(s: BoardScene) {
       scope: s.scene,
       context: s.hint || form.problemDesc,
     })
-    if (aiRes.measureDetail) form.measure = String(aiRes.measureDetail)
+    if (seq !== draftSeq || !dialogVisible.value) return
+    if (aiRes.measureDetail && !measureTouched.value) form.measure = String(aiRes.measureDetail)
     if (aiRes.llmCallId != null) form.llmCallId = Number(aiRes.llmCallId)
   } catch {
     // 8200 降级时沿用本地规则初稿,零阻塞
@@ -509,7 +517,7 @@ const dueCount = computed(() => board.value?.dueCount ?? 0)
     <el-dialog
       v-model="dialogVisible"
       :title="editingId ? '编辑改进任务' : '登记改进任务'"
-      width="620px"
+      width="min(620px, 94vw)"
     >
       <div v-if="!editingId" style="display:flex;gap:6px;margin-bottom:10px;padding:8px;background:#f6f9fe;border:1px dashed #9cc0f2;border-radius:8px">
         <el-input v-model="nlDraftText" size="small" clearable placeholder="💬 大白话起草：如“2号机最近老吞货，想两周内把损耗降到30元以下”" @keyup.enter="runNlPdcaDraft" />
@@ -525,7 +533,7 @@ const dueCount = computed(() => board.value?.dueCount ?? 0)
           <el-input v-model="form.problemDesc" type="textarea" :rows="2" placeholder="如:过期报损集中在面包" />
         </el-form-item>
         <el-form-item label="改进措施">
-          <el-input v-model="form.measure" type="textarea" :rows="2" placeholder="如:机内上限 24→12" />
+          <el-input v-model="form.measure" type="textarea" :rows="2" placeholder="如:机内上限 24→12" @input="measureTouched = true" />
         </el-form-item>
         <el-form-item label="验证指标">
           <el-select

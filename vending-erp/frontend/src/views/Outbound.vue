@@ -94,6 +94,8 @@ async function runQuickAdjust() {
     } else {
       ElMessage.info('对应行已由您手动修改，保持人工数值未覆盖')
     }
+  } catch (e: unknown) {
+    ElMessage.error((e as Error)?.message || '一句话快调失败，请手动修改带出量')
   } finally {
     quickAdjustLoading.value = false
   }
@@ -138,6 +140,7 @@ const editable = computed(() => detail.value?.ticket.ticketStatus === '已生成
 async function saveQty(item: PrekitItemRow) {
   const v = qtyEdit[item.id]
   if (v == null || v <= 0 || v === Number(item.qtyPlanned)) return
+  touchedItems.value.add(item.id)
   await updateItemQty(item.id, v)
   ElMessage.success(`「${item.productName}」带出量已改为 ${v}(op_log 留痕)`)
   await openDetail({ id: item.ticketId })
@@ -499,6 +502,20 @@ async function submitManual() {
                 {{ ratePct(detail.ticket.takebackRate) }}
               </b>
             </div>
+          </div>
+          <!-- P1-2 一句话快调带出量草稿(0ms 本地规则,绝不覆盖已手改行,不自动过账) -->
+          <div v-if="editable" class="quick-adjust-bar print-hide" style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0;padding:8px 10px;background:#f4fbf7;border:1px dashed #9ec7b0;border-radius:8px;align-items:center">
+            <el-input
+              v-model="quickAdjustText"
+              size="small"
+              clearable
+              style="flex:1;min-width:180px"
+              placeholder="💬 手机一句话快调草稿：如「可乐少带2瓶，矿泉水多带3瓶」"
+              @keyup.enter="runQuickAdjust"
+            />
+            <el-button size="small" type="primary" :loading="quickAdjustLoading" @click="runQuickAdjust">
+              ⚡ 快调带出量草稿
+            </el-button>
           </div>
           <!-- 手机装箱清单卡(M2-5):SKU 大字 + 带出量大字 + 已装箱大勾选(本机存进度) -->
           <div class="m-only pk-pack-list">

@@ -68,6 +68,8 @@ async function runNlSim(preset?: string) {
   simConfirmedT3.value = false
   try {
     simResult.value = await aiApi.simulateReplenishConfig(txt.trim(), false)
+  } catch (e: unknown) {
+    ElMessage.warning((e as Error)?.message || '未能解析该参数规则')
   } finally {
     simLoading.value = false
   }
@@ -75,6 +77,10 @@ async function runNlSim(preset?: string) {
 
 async function applyNlSim() {
   if (!simResult.value) return
+  if (!simResult.value.bossAllowed) {
+    ElMessage.warning('仅老板角色可确认修改补货参数')
+    return
+  }
   if (simResult.value.t3HardStop && !simConfirmedT3.value) {
     ElMessage.warning('请先勾选高危变更二次确认')
     return
@@ -95,6 +101,8 @@ async function applyNlSim() {
     simResult.value = null
     nlText.value = ''
     await load()
+  } catch (e: unknown) {
+    ElMessage.error((e as Error)?.message || '写入补货参数失败')
   } finally {
     simApplying.value = false
   }
@@ -202,7 +210,7 @@ onMounted(load)
           <el-checkbox v-if="simResult.t3HardStop" v-model="simConfirmedT3">我已核对改前/改后试算结果，确认生效</el-checkbox>
           <div style="margin-left:auto;display:flex;gap:8px">
             <el-button size="small" @click="simResult = null">取消</el-button>
-            <el-button size="small" type="primary" :disabled="simResult.t3HardStop && !simConfirmedT3" :loading="simApplying" @click="applyNlSim">
+            <el-button size="small" type="primary" :disabled="!simResult.bossAllowed || (simResult.t3HardStop && !simConfirmedT3)" :loading="simApplying" @click="applyNlSim">
               确认写入并记 op_log →
             </el-button>
           </div>

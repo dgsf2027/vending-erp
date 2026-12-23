@@ -1,6 +1,7 @@
 package top.aole.vend.modules.replenish.service;
 
 import cn.hutool.core.util.StrUtil;
+import cn.hutool.crypto.digest.DigestUtil;
 import cn.hutool.json.JSONUtil;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -219,7 +220,7 @@ public class ReplenishBriefService {
             LlmGateway.GatewayResult gw = llmGateway.invoke(LlmGateway.LlmTask.builder()
                     .scene(AiScenes.EXPLAIN)
                     .sceneLabel("补货3句行动简报")
-                    .bizKey("replenish:brief:" + effectiveDate)
+                    .bizKey("replenish:brief:" + effectiveDate + ":" + DigestUtil.sha256Hex(text).substring(0, 12))
                     .prompt(AiPromptGuard.DEFENSE_PREAMBLE + "\n请把以下补货规则简报润色为 3 句极简行动口令(严禁改动任何件数/台数):\n"
                             + AiPromptGuard.wrapUntrusted("replenish_brief", text))
                     .reasoning("单次页级汇总(24h幂等): 机器侧紧急排序 + 仓库现存缺口核验 + 清仓超30天提醒")
@@ -231,7 +232,7 @@ public class ReplenishBriefService {
                     .build(), force);
             callId = gw.getCall().getId();
             model = gw.getCall().getModel();
-            if (StrUtil.isNotBlank(gw.getCall().getOutputText()) && !"degraded".equals(model) && !StrUtil.startWith(model, "mock")) {
+            if (StrUtil.isNotBlank(gw.getCall().getOutputText()) && !gw.isDegraded() && !StrUtil.startWith(model, "mock")) {
                 text = gw.getCall().getOutputText();
             }
         }

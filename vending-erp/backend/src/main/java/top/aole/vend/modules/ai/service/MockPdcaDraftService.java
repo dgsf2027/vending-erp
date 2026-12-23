@@ -81,7 +81,9 @@ public class MockPdcaDraftService implements IPdcaDraftService {
 
         return PdcaDraftResult.builder()
                 .measureTitle(measureTitle)
-                .measureDetail(result.getCall().getOutputText())
+                .measureDetail((result.isDegraded() || StrUtil.startWith(result.getCall().getModel(), "mock")
+                        || StrUtil.isBlank(result.getCall().getOutputText()))
+                        ? draft : result.getCall().getOutputText())
                 .verifyMetrics(metrics)
                 .suggestDueDays(14)
                 .llmCallId(result.getCall().getId())

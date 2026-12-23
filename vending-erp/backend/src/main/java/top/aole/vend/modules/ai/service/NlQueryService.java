@@ -1,6 +1,7 @@
 package top.aole.vend.modules.ai.service;
 
 import cn.hutool.core.util.StrUtil;
+import cn.hutool.crypto.digest.DigestUtil;
 import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
 import lombok.RequiredArgsConstructor;
@@ -42,10 +43,15 @@ public class NlQueryService {
 
     private static final int MAX_LIMIT = 200;
     private static final Pattern FORBIDDEN = Pattern.compile(
-            "\\b(insert|update|delete|drop|alter|create|truncate|replace|grant|call|merge|into|outfile|load_file)\\b",
+            "\\b(insert|update|delete|drop|alter|create|truncate|replace|grant|revoke|call|merge|into|outfile|dumpfile|load_file"
+                    + "|union|intersect|except|sleep|benchmark|extractvalue|updatexml|handler"
+                    + "|information_schema|performance_schema|mysql|sys|show|describe|explain|with|offset)\\b",
             Pattern.CASE_INSENSITIVE);
-    private static final Pattern TABLE_REF = Pattern.compile(
-            "(?:from|join)\\s+([a-zA-Z_][a-zA-Z0-9_]*)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern SELECT_KW = Pattern.compile("\\bselect\\b", Pattern.CASE_INSENSITIVE);
+    private static final Pattern LOCK_READ = Pattern.compile("\\b(for\\s+update|lock\\s+in\\s+share\\s+mode)\\b", Pattern.CASE_INSENSITIVE);
+    private static final Pattern LIMIT_COMMA = Pattern.compile("\\blimit\\s+\\d+\\s*,", Pattern.CASE_INSENSITIVE);
+    private static final Pattern FROM_OR_JOIN_NEXT = Pattern.compile(
+            "\\b(?:from|join)\\s+([^\\s,;()]+|\\()", Pattern.CASE_INSENSITIVE);
     private static final Pattern FROM_CLAUSE = Pattern.compile(
             "\\bfrom\\b(.*?)(?=\\bwhere\\b|\\bgroup\\b|\\bhaving\\b|\\border\\b|\\blimit\\b|\\bunion\\b|\\bjoin\\b|$)",
             Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
@@ -100,7 +106,7 @@ public class NlQueryService {
         if (StrUtil.isBlank(nl)) {
             throw new BizException("请先输入要查什么");
         }
-        String effectiveRole = StrUtil.isBlank(userRole) ? "老板" : userRole.trim();
+        String effectiveRole = AiRoleGuard.resolve(userRole);
         List<String> allowedViews = allowedViewsForRole(effectiveRole);
         String cleanNl = AiPiiSanitizer.sanitize(nl.trim());
 
@@ -131,7 +137,7 @@ public class NlQueryService {
 
             LlmGateway.GatewayResult gw = llmGateway.invoke(LlmGateway.LlmTask.builder()
                     .scene(AiScenes.NLQUERY)
-                    .bizKey("q:" + effectiveRole + ":" + cleanNl)
+                    .bizKey("q:" + DigestUtil.sha256Hex(effectiveRole + ":" + cleanNl).substring(0, 24))
                     .prompt(text2SqlPrompt)
                     .reasoning("8200 Text2SQL(角色:" + effectiveRole + ",允许视图:" + allowedViews + "),生成 SQL 必经安全闸校验")
                     .inputDigest(new JSONObject().set("question", cleanNl).set("role", effectiveRole).set("allowedViews", allowedViews).toString())
@@ -144,7 +150,7 @@ public class NlQueryService {
             callId = gw.getCall().getId();
             cacheHit = gw.isCacheHit();
             String model = gw.getCall().getModel();
-            if (!"degraded".equals(model) && !StrUtil.startWith(model, "mock") && !"rule-0ms".equals(model)) {
+            if (!gw.isDegraded() && !StrUtil.startWith(model, "mock") && !"rule-0ms".equals(model)) {
                 String candidateSql = extractSqlFromJson(gw.getCall().getOutputText());
                 if (StrUtil.isNotBlank(candidateSql)) {
                     try {
@@ -183,7 +189,7 @@ public class NlQueryService {
                 llmProperties.isConfigured() ? "" : "[MOCK] ", matched, rows.size());
         LlmGateway.GatewayResult gw = llmGateway.invoke(LlmGateway.LlmTask.builder()
                 .scene(AiScenes.NLQUERY)
-                .bizKey("q:" + effectiveRole + ":" + cleanNl)
+                .bizKey("q:" + DigestUtil.sha256Hex(effectiveRole + ":" + cleanNl).substring(0, 24))
                 .prompt(AiPromptGuard.DEFENSE_PREAMBLE + "\n只读查数草稿:" + draft)
                 .reasoning("NL→SQL:规则模板匹配「" + matched + "」;角色=" + effectiveRole + ";SQL=" + safeSql)
                 .inputDigest(new JSONObject().set("question", cleanNl).set("sql", safeSql)
@@ -202,7 +208,7 @@ public class NlQueryService {
     }
 
     public List<String> suggestions(String userRole) {
-        List<String> allowed = allowedViewsForRole(StrUtil.isBlank(userRole) ? "老板" : userRole);
+        List<String> allowed = allowedViewsForRole(AiRoleGuard.resolve(userRole));
         List<String> list = new ArrayList<>();
         for (Template t : TEMPLATES) {
             if (allowed.contains(t.getViewName())) {
@@ -213,9 +219,7 @@ public class NlQueryService {
     }
 
     public static boolean isFinanceOrBoss(String role) {
-        if (StrUtil.isBlank(role)) return true;
-        String r = role.trim();
-        return "老板".equals(r) || "财务".equals(r) || "boss".equalsIgnoreCase(r) || "admin".equalsIgnoreCase(r);
+        return AiRoleGuard.isFinanceOrBoss(role);
     }
 
     public static List<String> allowedViewsForRole(String role) {
@@ -230,53 +234,67 @@ public class NlQueryService {
     /** 三重安全闸: 仅单条 SELECT + 禁写/注释/逗号连表 + 角色视图白名单 + 强制 LIMIT <= 200 */
     public String enforceSafety(String rawSql, String userRole) {
         if (StrUtil.isBlank(rawSql)) {
-            throw new BizException("空 SQL");
+            throw new BizException("SQL 不能为空");
         }
-        String sql = rawSql.trim().replaceAll(";+\\s*$", "");
-        String lower = sql.toLowerCase();
-        if (sql.contains(";")) {
-            throw new BizException("拒绝执行:不允许多条语句");
+        String sql = rawSql.trim();
+        if (sql.endsWith(";")) {
+            sql = sql.substring(0, sql.length() - 1).trim();
         }
-        if (lower.contains("--") || lower.contains("/*")) {
-            throw new BizException("拒绝执行:不允许 SQL 注释");
+        if (sql.contains(";") || sql.contains("--") || sql.contains("/*") || sql.contains("*/")
+                || sql.contains("#") || sql.contains("`") || sql.contains("\\")) {
+            throw new BizException("安全拦截:禁止多条语句、注释、反引号或转义字符");
         }
-        if (!lower.startsWith("select")) {
-            throw new BizException("拒绝执行:只允许 SELECT 查询");
+        if (!sql.toLowerCase().startsWith("select ")) {
+            throw new BizException("安全拦截:只允许 SELECT 只读查询");
         }
-        if (FORBIDDEN.matcher(lower).find()) {
-            throw new BizException("拒绝执行:检测到写操作关键字");
+        if (FORBIDDEN.matcher(sql).find() || LOCK_READ.matcher(sql).find()) {
+            throw new BizException("安全拦截:包含禁止的 SQL 关键字(写操作/UNION/系统库/锁读/函数)");
         }
-        Matcher fromM = FROM_CLAUSE.matcher(lower);
-        while (fromM.find()) {
-            if (fromM.group(1).contains(",")) {
-                throw new BizException("拒绝执行:不允许逗号连表(隐式多表),只允许单表或显式 JOIN 白名单视图");
+        Matcher selMatcher = SELECT_KW.matcher(sql);
+        int selectCount = 0;
+        while (selMatcher.find()) selectCount++;
+        if (selectCount != 1) {
+            throw new BizException("安全拦截:禁止子查询或多个 SELECT");
+        }
+        Matcher fc = FROM_CLAUSE.matcher(sql);
+        while (fc.find()) {
+            if (fc.group(1).contains(",")) {
+                throw new BizException("安全拦截:禁止逗号连表(只能查白名单视图)");
             }
         }
-
-        List<String> allowed = allowedViewsForRole(StrUtil.isBlank(userRole) ? "老板" : userRole);
-        Matcher m = TABLE_REF.matcher(lower);
+        List<String> allowed = allowedViewsForRole(AiRoleGuard.resolve(userRole));
+        Matcher m = FROM_OR_JOIN_NEXT.matcher(sql);
         int tableCount = 0;
         while (m.find()) {
+            String target = m.group(1).trim();
+            if ("(".equals(target) || target.contains(".") || !target.matches("[a-zA-Z_][a-zA-Z0-9_]*")) {
+                throw new BizException("安全拦截:禁止派生表、跨库限定名或非法表标识「" + target + "」");
+            }
+            String tbl = target.toLowerCase();
             tableCount++;
-            String tbl = m.group(1).toLowerCase();
             if (!WHITELIST_VIEWS.contains(tbl)) {
-                throw new BizException("拒绝执行:视图「" + tbl + "」不在只读白名单中");
+                throw new BizException("安全拦截:表/视图「" + tbl + "」不在只读白名单内");
             }
             if (!allowed.contains(tbl)) {
-                throw new BizException("拒绝执行:当前角色无权访问财务敏感视图「" + tbl + "」");
+                throw new BizException("权限围栏拦截:当前角色无权查询敏感财务视图「" + tbl + "」");
             }
         }
         if (tableCount == 0) {
-            throw new BizException("拒绝执行:未检测到合法白名单视图");
+            throw new BizException("安全拦截:SQL 未指向任何白名单视图");
         }
-
-        Matcher lim = Pattern.compile("\\blimit\\s+(\\d+)", Pattern.CASE_INSENSITIVE).matcher(sql);
-        if (lim.find()) {
-            int n = Integer.parseInt(lim.group(1));
-            if (n > MAX_LIMIT) {
-                sql = sql.substring(0, lim.start(1)) + MAX_LIMIT + sql.substring(lim.end(1));
+        if (LIMIT_COMMA.matcher(sql).find()) {
+            throw new BizException("安全拦截:禁止 LIMIT offset,count 写法,只允许单一 LIMIT N");
+        }
+        Matcher lm = Pattern.compile("\\blimit\\s+(\\d+)\\s*$", Pattern.CASE_INSENSITIVE).matcher(sql);
+        if (lm.find()) {
+            int n = Integer.parseInt(lm.group(1));
+            if (n <= 0 || n > MAX_LIMIT) {
+                sql = sql.substring(0, lm.start()) + "LIMIT " + MAX_LIMIT;
             }
         } else {
+            if (Pattern.compile("\\blimit\\b", Pattern.CASE_INSENSITIVE).matcher(sql).find()) {
+                throw new BizException("安全拦截:非法的 LIMIT 子句");
+            }
             sql = sql + " LIMIT " + MAX_LIMIT;
         }
         return sql;

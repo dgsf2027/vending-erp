@@ -158,20 +158,14 @@ async function recognize() {
   try {
     const result = await previewPurchasePhoto(selectedFile.value, requestController.signal)
     if (requestId !== generation) return
-    if (!result || !Array.isArray(result.rows) || !result.rows.length) {
+    if (!result) {
       throw new Error('未识别到商品明细，请换一张清晰、完整的单据照片，或对照原图手工录入。')
     }
-    lines.value = result.rows.map((line) => ({
-      ...line,
-      sourceUnit: line.sourceUnit ?? null,
-      sourceSpec: line.sourceSpec ?? null,
-      include: !line.crossedOut,
-      unitMode: line.unitMode === 'base' || line.unitMode === 'box' ? line.unitMode : null,
-    }))
-    nextRowNo = Math.max(...lines.value.map(line => line.rowNo)) + 1
-    preview.value = result
-    supplierId.value = result.supplierId
-    bizDate.value = result.bizDate || ''
+    if (result.degraded || (Array.isArray(result.rows) && result.rows.length > 0)) {
+      applyPreviewResult(result)
+      return
+    }
+    throw new Error('未识别到商品明细，请换一张清晰、完整的单据照片，或对照原图手工录入。')
   } catch (error) {
     if (requestId === generation && !requestController.signal.aborted) {
       requestError.value = errorMessage(error)
@@ -341,10 +335,15 @@ const canApply = computed(() => !busy.value && !requestError.value &&
   included.value.length > 0 && included.value.every((line) =>
     !line.productLoading && !!line.productId && !!line.unitMode && Number(line.qty) > 0 && Number(line.unitPrice) > 0 &&
     (line.unitMode !== 'box' || (Number.isInteger(Number(line.boxSpec)) && Number(line.boxSpec) > 0))) &&
-  (!reviewNeeded.value || acknowledged.value))
+  (!reviewNeeded.value || acknowledged.value) &&
+  (!hasHardStop.value || hardStopAck.value))
 
 function apply() {
   if (!canApply.value || !supplierId.value) return
+  if (hasHardStop.value && !hardStopAck.value) {
+    ElMessage.warning('请先勾选高危预警二次确认')
+    return
+  }
   emit('import', {
     documentNo: preview.value?.documentNo || null,
     bizDate: bizDate.value,

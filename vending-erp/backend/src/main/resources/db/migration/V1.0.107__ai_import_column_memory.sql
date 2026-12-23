@@ -1,7 +1,7 @@
 -- =====================================================================
 -- V1.0.107: AI-First 导入自愈表头列映射记忆表 (P0-3)
 -- 目的: 用户确认一次厂家改版表头映射后,下次同表头指纹 0ms 自动命中,不再重复询问/调模型
--- 编码与排序规则: utf8mb4_unicode_ci (与 V1.0.106 及 ole 体系一致)
+-- 编码与排序规则: 沿用库默认 utf8mb4 (与全仓 V1.0.0~V1.0.106 所有 yc_vend_* 表一致,防 MySQL 8 JOIN 排序规则冲突)
 -- =====================================================================
 
 CREATE TABLE IF NOT EXISTS yc_vend_import_colmap (
@@ -21,4 +21,4 @@ CREATE TABLE IF NOT EXISTS yc_vend_import_colmap (
     is_deleted      TINYINT(1)   NOT NULL DEFAULT 0 COMMENT '逻辑删除',
     PRIMARY KEY (id),
     UNIQUE KEY uk_colmap (tenant_id, file_type, header_md5)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='AI-First 导入自愈表头列映射记忆表';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='AI-First 导入自愈表头列映射记忆表';

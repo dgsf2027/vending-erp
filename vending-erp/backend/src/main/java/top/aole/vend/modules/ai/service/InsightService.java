@@ -47,8 +47,20 @@ public class InsightService {
     private final MoneyLightsService moneyLightsService;
     private final AccountService accountService;
 
-    /** 生成某个挂点的 AI 解读(四件套 + idempotent) */
+    /** 兼容旧签名(内部/单测默认老板视角; HTTP 入口一律走带 userRole 重载) */
     public Map<String, Object> generate(String subScene, boolean force) {
+        return generate(subScene, force, "老板");
+    }
+
+    /** 生成某个挂点的 AI 解读(四件套 + idempotent + 资金/资产角色围栏) */
+    public Map<String, Object> generate(String subScene, boolean force, String userRole) {
+        String role = AiRoleGuard.resolve(userRole);
+        boolean isFinanceScene = SCENE_MONEY_OVERVIEW.equals(subScene)
+                || SCENE_SETTLEMENT.equals(subScene)
+                || SCENE_ASSET.equals(subScene);
+        if (isFinanceScene && !AiRoleGuard.isFinanceOrBoss(role)) {
+            throw new BizException("权限不足:仅老板或财务可查看资金/结算/资产 AI 经营洞察");
+        }
         Digest digest;
         switch (subScene) {
             case SCENE_STOCKTAKE:
@@ -61,11 +73,11 @@ public class InsightService {
                 digest = assetDigest();
                 break;
             case SCENE_MONEY_OVERVIEW:
-                digest = moneyOverviewDigest();
+                digest = moneyOverviewDigest(role);
                 break;
             default:
                 throw new BizException("未知解读挂点:" + subScene
-                        + "(可选:" + SCENE_STOCKTAKE + "/" + SCENE_SETTLEMENT + "/" + SCENE_ASSET + ")");
+                        + "(可选:" + SCENE_STOCKTAKE + "/" + SCENE_SETTLEMENT + "/" + SCENE_ASSET + "/" + SCENE_MONEY_OVERVIEW + ")");
         }
 
         LlmGateway.GatewayResult result = llmGateway.invoke(LlmGateway.LlmTask.builder()
@@ -200,7 +212,7 @@ public class InsightService {
 
 
     /** P0-4 钱账全貌 2 分钟洞察(同源聚合 MoneyLightsService + AccountService 实盘/在途余额,绑定 factRefs) */
-    private Digest moneyOverviewDigest() {
+    private Digest moneyOverviewDigest(String role) {
         MoneyLightsService.MoneyLightsResp lights = moneyLightsService.lights();
         List<MoneyDtos.AccountRow> accounts = accountService.list();
         BigDecimal realCash = BigDecimal.ZERO;
@@ -296,7 +308,7 @@ public class InsightService {
                         .actionLink("/money").actionLabel("去核平台结算").build());
             }
         }
-        FactRefValidator.Result vr = FactRefValidator.validate(bundle, conclusions, "老板");
+        FactRefValidator.Result vr = FactRefValidator.validate(bundle, conclusions, role);
         if (!vr.isValid()) {
             throw new BizException("钱账洞察事实引用校验失败:" + vr.getReason());
         }

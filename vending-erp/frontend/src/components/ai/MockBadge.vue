@@ -23,7 +23,7 @@ const badge = computed(() => {
   const md = (props.mode ?? '').toLowerCase()
   const src = (props.source ?? '').toLowerCase()
 
-  if (props.degraded === true || m.startsWith('degraded') || md.includes('fallback') || md.includes('降级') || src === 'rule_fallback') {
+  if (props.degraded === true || m.startsWith('degraded') || md.startsWith('degraded') || src.startsWith('degraded') || md.includes('fallback') || md.includes('降级') || src === 'rule_fallback') {
     return {
       type: 'warning' as const,
       effect: 'plain' as const,

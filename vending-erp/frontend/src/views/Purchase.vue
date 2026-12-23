@@ -966,6 +966,13 @@ onMounted(() => {
   flex-shrink: 0;
 }
 @media (max-width: 768px) {
+  .flow-strip {
+    flex-direction: column;
+    gap: 6px;
+  }
+  .flow-arrow {
+    display: none;
+  }
   .ai-text-bar {
     flex-direction: column;
   }
@@ -973,6 +980,33 @@ onMounted(() => {
     flex-direction: row;
     width: 100%;
   }
+  .receipt-list-tools,
+  .receipt-list-right {
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
 }
 
+
+@media (max-width: 768px) {
+  .ledger-page {
+    max-width: 100%;
+    overflow-x: hidden;
+  }
+  .ledger-title {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+  .ledger-title > span {
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
+  .ledger-card,
+  .ledger-note,
+  .el-card {
+    max-width: 100%;
+    min-width: 0;
+    overflow-x: auto;
+  }
+}
 </style>

@@ -19,6 +19,20 @@ const data = ref<LlmTransparency | null>(null)
 const tab = ref('reasoning')
 const feedbackSent = ref<string | null>(null)
 
+function normalizeSceneKey(raw?: string | null): string {
+  const s = (raw || '').trim()
+  if (!s) return 'general'
+  if (/^[a-z0-9_]+$/.test(s)) return s
+  if (s.includes('别名')) return 'alias_auto_bind'
+  if (s.includes('采购') || s.includes('拿货')) return 'purchase_ocr'
+  if (s.includes('凭证') || s.includes('财务')) return 'ocr'
+  if (s.includes('导入')) return 'import_fix'
+  if (s.includes('查数') || s.includes('NL')) return 'nlquery'
+  if (s.includes('PDCA') || s.includes('改进')) return 'pdca'
+  if (s.includes('配置') || s.includes('参数') || s.includes('任务')) return 'config_assist'
+  return 'explain'
+}
+
 async function open() {
   if (props.callId == null) return
   visible.value = true
@@ -26,6 +40,8 @@ async function open() {
   feedbackSent.value = null
   try {
     data.value = await aiApi.transparency(props.callId)
+  } catch (e: unknown) {
+    ElMessage.error((e as Error)?.message || '读取 AI 过程四件套失败')
   } finally {
     loading.value = false
   }
@@ -33,14 +49,18 @@ async function open() {
 
 async function sendFeedback(actionType: 'ACCEPT' | 'OVERRIDE') {
   if (!data.value) return
-  await aiApi.feedback({
-    scene: props.scene || data.value.scene || 'general',
-    llmCallId: data.value.id,
-    actionType,
-    reasonNote: actionType === 'ACCEPT' ? '用户确认AI过程准确' : '用户标记AI结论需纠偏',
-  })
-  feedbackSent.value = actionType
-  ElMessage.success(actionType === 'ACCEPT' ? '已记录正向反馈' : '已记录纠偏反馈（纳入 30 天熔断观测）')
+  try {
+    await aiApi.feedback({
+      scene: normalizeSceneKey(props.scene || data.value.scene),
+      llmCallId: data.value.id,
+      actionType,
+      reasonNote: actionType === 'ACCEPT' ? '用户确认AI过程准确' : '用户标记AI结论需纠偏',
+    })
+    feedbackSent.value = actionType
+    ElMessage.success(actionType === 'ACCEPT' ? '已记录正向反馈' : '已记录纠偏反馈（纳入 30 天熔断观测）')
+  } catch (e: unknown) {
+    ElMessage.error((e as Error)?.message || '反馈记录失败')
+  }
 }
 
 function pretty(json: string | null): string {
@@ -94,7 +114,7 @@ const confBreakdown = computed(() => {
     <button class="llm-badge" :class="{ mini: props.size === 'mini' }" @click.stop="open">
       🔬 AI过程
     </button>
-    <el-dialog v-model="visible" title="🔬 AI 过程透明(四件套)" width="660px" append-to-body>
+    <el-dialog v-model="visible" title="🔬 AI 过程透明(四件套)" width="min(660px, 94vw)" append-to-body>
       <div v-loading="loading">
         <div v-if="data" class="llm-head">
           <span class="chip" :class="execModeBadge.cls">{{ execModeBadge.text }}</span>
