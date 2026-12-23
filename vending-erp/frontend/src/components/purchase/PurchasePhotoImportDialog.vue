@@ -4,13 +4,16 @@ import { isAxiosError } from 'axios'
 import { ElMessage } from 'element-plus'
 import type { TableInstance } from 'element-plus'
 import ProductSelect from '@/components/basedata/ProductSelect.vue'
+import LlmTransparencyBadge from '@/components/ai/LlmTransparencyBadge.vue'
+import MockBadge from '@/components/ai/MockBadge.vue'
+import { aiApi } from '@/api/ai'
 import { getProduct } from '@/api/basedata'
 import type { Supplier } from '@/api/basedata'
 import {
   previewPurchasePhoto, type PurchasePhotoCandidate, type PurchasePhotoDraft, type PurchasePhotoLine, type PurchasePhotoPreview,
 } from '@/api/purchase'
 
-const props = defineProps<{ modelValue: boolean; suppliers: Supplier[] }>()
+const props = defineProps<{ modelValue: boolean; suppliers: Supplier[]; initialPreview?: PurchasePhotoPreview | null }>()
 const emit = defineEmits<{
   (e: 'update:modelValue', value: boolean): void
   (e: 'import', draft: PurchasePhotoDraft): void
@@ -30,6 +33,9 @@ const lines = ref<ReviewLine[]>([])
 const supplierId = ref<number | null>(null)
 const bizDate = ref('')
 const acknowledged = ref(false)
+const hardStopAck = ref(false)
+const hardStopNote = ref('')
+const touchedRowNos = ref<Set<number>>(new Set())
 const batchUnit = ref<UnitMode | 'recognized'>('recognized')
 const onlyPending = ref(false)
 const showOriginal = ref(true)
@@ -65,6 +71,9 @@ function clear() {
   supplierId.value = null
   bizDate.value = ''
   acknowledged.value = false
+  hardStopAck.value = false
+  hardStopNote.value = ''
+  touchedRowNos.value = new Set()
   batchUnit.value = 'recognized'
   onlyPending.value = false
   highlightedRow.value = null
@@ -72,7 +81,29 @@ function clear() {
   productControls.clear()
   nextRowNo = 1
 }
-watch(() => props.modelValue, (open) => { if (!open) clear() })
+function applyPreviewResult(result: PurchasePhotoPreview) {
+  preview.value = result
+  if (result.degraded && (!result.rows || result.rows.length === 0)) {
+    manualMode.value = true
+    lines.value = []
+    supplierId.value = result.supplierId ?? null
+    bizDate.value = result.bizDate || ''
+    addManualLine()
+    return
+  }
+  const prevMap = new Map(lines.value.map(l => [l.rowNo, l]))
+  lines.value = result.rows.map((line) => {
+    if (touchedRowNos.value.has(line.rowNo) && prevMap.has(line.rowNo)) return prevMap.get(line.rowNo)!
+    return { ...line, include: !line.crossedOut }
+  })
+  if (lines.value.length) nextRowNo = Math.max(...lines.value.map(line => line.rowNo)) + 1
+  if (supplierId.value == null) supplierId.value = result.supplierId
+  if (!bizDate.value) bizDate.value = result.bizDate || ''
+}
+watch(() => props.modelValue, (open) => {
+  if (!open) { clear(); return }
+  if (props.initialPreview) { clear(); applyPreviewResult(props.initialPreview) }
+})
 watch(lines, () => { acknowledged.value = false }, { deep: true })
 onBeforeUnmount(clear)
 
@@ -202,6 +233,10 @@ function undoRemove() {
 }
 
 const included = computed(() => lines.value.filter((line) => line.include))
+const greenCount = computed(() => lines.value.filter(l => l.include && l.fieldState === 'green').length)
+const yellowCount = computed(() => lines.value.filter(l => l.include && l.fieldState !== 'green').length)
+const hardStopReasons = computed(() => preview.value?.hardStopReasons ?? [])
+const hasHardStop = computed(() => hardStopReasons.value.length > 0)
 function detectedUnit(line: ReviewLine): UnitMode | null {
   const source = line.sourceUnit?.normalize('NFKC').replace(/\s+/g, '')
   if (!source) return null
@@ -217,6 +252,10 @@ function includeLine(line: ReviewLine) {
   if (line.include && batchUnit.value !== 'recognized') line.unitMode = batchUnit.value
 }
 function chooseCandidate(line: ReviewLine, candidate: PurchasePhotoCandidate) {
+  touchedRowNos.value.add(line.rowNo)
+  if (line.matchKind === 'suggested' && line.productId && line.productId !== candidate.productId) {
+    void aiApi.feedback({ scene: 'purchase_ocr', llmCallId: preview.value?.llmCallId ?? null, actionType: 'OVERRIDE', beforeValue: String(line.productName ?? ''), afterValue: candidate.productName, reasonNote: '采购核对台改选候选商品' }).catch(() => {})
+  }
   line.productId = candidate.productId
   line.productName = candidate.productName
   line.skuCode = candidate.skuCode
@@ -230,6 +269,7 @@ function otherCandidates(line: ReviewLine) {
   return (line.candidates || []).filter(candidate => candidate.productId !== line.productId)
 }
 async function selectProduct(line: ReviewLine, id: number | null) {
+  touchedRowNos.value.add(line.rowNo)
   line.productId = id
   line.productName = null
   line.skuCode = null
@@ -437,7 +477,27 @@ function apply() {
             <span v-if="highlightedRow !== null" class="mini" role="status">已定位到第 {{ highlightedRow }} 行</span>
           </div>
           <div v-if="lastRemoved.length" class="photo-undo" role="status">已从本次明细删除 {{ lastRemoved.length }} 行 <el-button link type="primary" @click="undoRemove">撤销删除</el-button></div>
-          <div class="photo-totals"><span>票面合计 {{ preview?.declaredTotal ?? '未识别' }} 元</span><span>本次合计 <b>¥{{ total.toFixed(2) }}</b></span></div>
+                  <div v-if="preview" class="ai-review-strip" data-block="purchase-ai-tristate">
+          <span class="chip c-green">🟢 高置信精确 {{ greenCount }} 行</span>
+          <span class="chip c-amber">🟡 待人工核对 {{ yellowCount }} 行</span>
+          <MockBadge :degraded="preview.degraded" :mode="preview.sourceMode" />
+          <LlmTransparencyBadge v-if="preview.llmCallId" :call-id="preview.llmCallId" scene="purchase_ocr" size="mini" />
+          <span v-if="preview.taxIncludedTotal != null" class="mini num" style="margin-left: auto">
+            含3%税参考总额：<b>¥{{ Number(preview.taxIncludedTotal).toFixed(2) }}</b>（税 ¥{{ Number(preview.taxAmount ?? 0).toFixed(2) }}）
+          </span>
+        </div>
+        <el-alert
+          v-if="hasHardStop"
+          type="error"
+          :closable="false"
+          style="margin: 8px 0"
+          title="🔴 T3 高危硬停预警（重复单据 / 进价暴涨>30% / 票面差额>¥5）"
+          :description="hardStopReasons.join('；')"
+        />
+        <el-checkbox v-if="hasHardStop" v-model="hardStopAck" style="margin-bottom: 6px">
+          我已逐项核实上述 T3 高危预警，确认并非重复录单或错价，同意生成入库草稿
+        </el-checkbox>
+        <div class="photo-totals"><span>票面合计 {{ preview?.declaredTotal ?? '未识别' }} 元</span><span>本次合计 <b>¥{{ total.toFixed(2) }}</b></span></div>
           <el-alert v-if="totalDiff" type="warning" :closable="false" title="合计与票面不一致，请核对划掉的行及金额。" />
           <el-checkbox v-if="reviewNeeded" v-model="acknowledged" class="photo-acknowledged">我已核对推荐商品、模糊字迹和金额差异，按当前明细继续</el-checkbox>
         </template>
@@ -508,4 +568,6 @@ function apply() {
   .photo-batch :deep(.el-radio-button__inner) { padding: 8px; font-size: 12px; }
   .photo-footer { justify-content: flex-end; }
 }
+
+.ai-review-strip { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 8px 0; padding: 8px 10px; border-radius: 8px; background: #f8fbf9; border: 1px solid #d5e5dc; }
 </style>
