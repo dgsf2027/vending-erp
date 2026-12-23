@@ -7,6 +7,7 @@ import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.web.bind.annotation.*;
 import top.aole.vend.common.result.R;
 import top.aole.vend.modules.basedata.interfaces.Operators;
+import top.aole.vend.modules.replenish.service.ReplenishBriefService;
 import top.aole.vend.modules.replenish.service.ReplenishEngine;
 
 import java.time.LocalDate;
@@ -24,6 +25,7 @@ import java.util.Map;
 public class ReplenishController {
 
     private final ReplenishEngine engine;
+    private final ReplenishBriefService briefService;
 
     @ApiOperation("机器侧建议列表(par level 补满货道;默认最近一次生成日)")
     @GetMapping("/machine-suggestions")
@@ -37,6 +39,14 @@ public class ReplenishController {
     public R<Map<String, Object>> purchaseSuggestions(
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate planDate) {
         return R.ok(engine.suggestions(ReplenishEngine.TYPE_PURCHASE, planDate));
+    }
+
+    @ApiOperation("P1-2 页级 3 句 AI 补货行动简报 + 仓库现货缺口统筹校验(24h幂等)")
+    @GetMapping("/brief")
+    public R<Map<String, Object>> brief(
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate planDate,
+            @RequestParam(defaultValue = "false") boolean force) {
+        return R.ok(briefService.brief(planDate, force));
     }
 
     @ApiOperation("重新计算(幂等:同日重算覆盖「建议」行,已忽略/已生成配货单保留)")

@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
-  createManualTransfer, executeTicket, listTickets, listTransfers, ticketDetail, updateItemQty,
+  createManualTransfer, executeTicket, listTickets, listTransfers, parseQuickAdjust, ticketDetail, updateItemQty,
   verifyTicket, type PrekitItemRow, type PrekitTicketDetail, type PrekitTicketRow, type TransferRow,
 } from '@/api/prekit'
 import { pageMachines, pageProducts, type Machine, type Product } from '@/api/basedata'
@@ -66,12 +66,47 @@ const detailVisible = ref(false)
 const detailLoading = ref(false)
 const detail = ref<PrekitTicketDetail | null>(null)
 const qtyEdit = reactive<Record<number, number>>({})
+
+// ---------- P1-2 手机端一句话快调带出量(仅填草稿不自动过账,绝不覆盖已手改行) ----------
+const quickAdjustText = ref('')
+const quickAdjustLoading = ref(false)
+const touchedItems = ref<Set<number>>(new Set())
+
+async function runQuickAdjust() {
+  if (!detail.value || !quickAdjustText.value.trim()) {
+    ElMessage.warning('请输入要调整的货品与数量，如“可乐少带2瓶”')
+    return
+  }
+  quickAdjustLoading.value = true
+  try {
+    const r = await parseQuickAdjust(detail.value.ticket.id, quickAdjustText.value.trim())
+    let applied = 0
+    for (const adj of r.adjustments) {
+      if (touchedItems.value.has(adj.itemId)) continue
+      qtyEdit[adj.itemId] = Number(adj.newQty)
+      applied++
+    }
+    if (applied > 0) {
+      ElMessage.success(`已预调 ${applied} 行带出量草稿，请核对后点保存/标记已执行`)
+      quickAdjustText.value = ''
+    } else if (r.unmatched.length) {
+      ElMessage.warning(`未能匹配：${r.unmatched.join('；')}`)
+    } else {
+      ElMessage.info('对应行已由您手动修改，保持人工数值未覆盖')
+    }
+  } finally {
+    quickAdjustLoading.value = false
+  }
+}
+
 async function openDetail(row: PrekitTicketRow | { id: number }) {
   detailVisible.value = true
   detailLoading.value = true
   try {
     detail.value = await ticketDetail(row.id)
     for (const item of detail.value.items) qtyEdit[item.id] = Number(item.qtyPlanned)
+    touchedItems.value = new Set()
+    quickAdjustText.value = ''
     loadPacked(row.id)
   } finally {
     detailLoading.value = false

@@ -82,4 +82,16 @@ public class PrekitController {
             @RequestHeader(value = Operators.HEADER, required = false) String userName) {
         return R.ok(prekitService.createManualTransfer(req, Operators.resolve(userName)));
     }
+
+    @lombok.Data
+    public static class QuickAdjustReq {
+        private Long ticketId;
+        private String rawText;
+    }
+
+    @ApiOperation("P1-2 手机端一句话快调带出量草稿解析(0ms规则,只读不改库)")
+    @PostMapping("/parse-adjust")
+    public R<Map<String, Object>> parseAdjust(@RequestBody QuickAdjustReq req) {
+        return R.ok(prekitService.parseQuickAdjust(req.getTicketId(), req.getRawText()));
+    }
 }

@@ -450,4 +450,77 @@ public class PrekitService {
     private static String trim(BigDecimal v) {
         return v == null ? "0" : v.stripTrailingZeros().toPlainString();
     }
+
+    /**
+     * P1-2 手机端一句话快调配货单带出量(纯只读草稿解析,绝不自动过账/改库):
+     * 支持示例: "东鹏少带2瓶，可乐多带1箱，农夫改为12瓶"。
+     */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> parseQuickAdjust(Long ticketId, String rawText) {
+        if (cn.hutool.core.util.StrUtil.isBlank(rawText)) {
+            throw new BizException("请先输入或语音录入要调整的数量说明");
+        }
+        Map<String, Object> detail = ticketDetail(ticketId);
+        List<Map<String, Object>> items = (List<Map<String, Object>>) detail.get("items");
+        if (items == null) items = java.util.Collections.emptyList();
+
+        java.util.regex.Pattern clausePat = java.util.regex.Pattern.compile(
+                "([\\u4e00-\\u9fa5A-Za-z0-9]+?)\\s*(少带|少装|减|减少|多带|多装|加|增加|改为|改成|带)\\s*(\\d+(?:\\.\\d+)?)\\s*(箱|瓶|罐|袋|盒|桶|包|件)?");
+        String[] parts = rawText.replace("，", ",").replace("；", ",").replace("。", ",").split("[,\\n]+");
+        List<Map<String, Object>> adjustments = new ArrayList<>();
+        List<String> unmatched = new ArrayList<>();
+
+        for (String part : parts) {
+            String p = part.trim();
+            if (p.isEmpty()) continue;
+            java.util.regex.Matcher m = clausePat.matcher(p);
+            if (!m.find()) {
+                unmatched.add(p);
+                continue;
+            }
+            String kw = m.group(1).trim();
+            String op = m.group(2);
+            BigDecimal num = new BigDecimal(m.group(3));
+            String unit = m.group(4);
+
+            Map<String, Object> hit = null;
+            for (Map<String, Object> it : items) {
+                String pname = it.get("productName") == null ? "" : it.get("productName").toString();
+                if (!pname.isEmpty() && (pname.contains(kw) || kw.contains(pname))) {
+                    hit = it;
+                    break;
+                }
+            }
+            if (hit == null) {
+                unmatched.add(p + "(当前配货单未找到匹配商品)");
+                continue;
+            }
+            BigDecimal oldQty = hit.get("qtyPlanned") == null ? BigDecimal.ZERO : new BigDecimal(hit.get("qtyPlanned").toString());
+            BigDecimal boxSpec = hit.get("boxSpec") == null ? BigDecimal.ONE : new BigDecimal(hit.get("boxSpec").toString());
+            if (boxSpec.signum() <= 0) boxSpec = BigDecimal.ONE;
+            BigDecimal delta = "箱".equals(unit) ? num.multiply(boxSpec) : num;
+            BigDecimal newQty;
+            if (op.startsWith("少") || op.startsWith("减")) {
+                newQty = oldQty.subtract(delta).max(BigDecimal.ZERO);
+            } else if (op.startsWith("多") || op.startsWith("加")) {
+                newQty = oldQty.add(delta);
+            } else {
+                newQty = delta.max(BigDecimal.ZERO);
+            }
+            Map<String, Object> adj = new LinkedHashMap<>();
+            adj.put("itemId", hit.get("id"));
+            adj.put("productName", hit.get("productName"));
+            adj.put("oldQty", oldQty);
+            adj.put("newQty", newQty);
+            adj.put("clause", p);
+            adjustments.add(adj);
+        }
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("ticketId", ticketId);
+        out.put("adjustments", adjustments);
+        out.put("unmatched", unmatched);
+        out.put("sourceMode", "rule-0ms");
+        return out;
+    }
 }
