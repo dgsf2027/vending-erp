@@ -39,6 +39,7 @@ public final class ReportDtos {
         private Long id;
         private String orderNo;
         private Long productId;
+        private String aliasNameRaw;
         private Long machineId;
         private BigDecimal qty;
         private BigDecimal amountReceived;

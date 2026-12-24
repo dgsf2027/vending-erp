@@ -155,9 +155,12 @@ class DashboardOverviewServiceTest {
         assertEquals(0, new BigDecimal("240.00").compareTo(monthResp.getPrevSalesAmt()));
         assertEquals(0, new BigDecimal("50.0").compareTo(monthResp.getSalesGrowthPct()));
         assertEquals(1, monthResp.getPrevOrderCount().intValue()); // A1 + A1#2 合并为 1 单
-        // 费用与经营利润: 毛利 - 10(手续费) - 20(杂费) - 15(损耗) + (5赔付 + 6补贴) = 毛利 - 34
+        // 费用与经营利润: 毛利 - 12(采购税3%) - 0(2026-02未到7月技术费) - 2.16(通道费0.6%: 1.50-0.30+0.96)
+        //              - 10(手续费) - 20(杂费) - 15(损耗) + (5赔付 + 6补贴) = 毛利 - 48.16
         assertNotNull(monthResp.getGrossProfit());
-        assertEquals(0, monthResp.getGrossProfit().subtract(new BigDecimal("34.00"))
+        assertEquals(0, BigDecimal.ZERO.compareTo(monthResp.getTechServiceFeeAmt()));
+        assertEquals(0, new BigDecimal("2.16").compareTo(monthResp.getPayChannelFeeAmt()));
+        assertEquals(0, monthResp.getGrossProfit().subtract(new BigDecimal("48.16"))
                 .compareTo(monthResp.getOperatingProfit()));
         assertEquals(0, new BigDecimal("10.00").compareTo(monthResp.getNetLossAmt()));
         // 2026-02 28天日走势, 2台活跃机器, 2个品类, 2个支付渠道

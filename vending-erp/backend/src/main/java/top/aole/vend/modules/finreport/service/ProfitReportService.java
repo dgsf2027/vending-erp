@@ -5,6 +5,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import top.aole.vend.common.exception.BizException;
+import top.aole.vend.common.util.PlatformFeeCalc;
 import top.aole.vend.modules.claim.dto.ClaimDtos;
 import top.aole.vend.modules.claim.service.ClaimService;
 import top.aole.vend.modules.finreport.dto.FinReportDtos;
@@ -19,9 +20,12 @@ import top.aole.vend.modules.report.service.CostEngine;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.sql.Date;
+import java.sql.Timestamp;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.YearMonth;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -84,6 +88,7 @@ public class ProfitReportService {
         BigDecimal costAdj = BigDecimal.ZERO;
         int adjCount = 0;
         int noCostCount = 0;
+        List<PlatformFeeCalc.SaleLine> mainFeeLines = new ArrayList<>();
         for (Map<String, Object> raw : queryMapper.salesByBookPeriod(period)) {
             String type = String.valueOf(raw.get("orderType"));
             if ("测试".equals(type)) {
@@ -110,11 +115,25 @@ public class ProfitReportService {
                 if (cost != null) {
                     costMain = costMain.add(cost);
                 }
+                if (!zeroRevenue && rev.signum() != 0) {
+                    mainFeeLines.add(new PlatformFeeCalc.SaleLine(
+                            saleId,
+                            str(raw.get("orderNo")),
+                            str(raw.get("aliasNameRaw")),
+                            str(raw.get("productName")),
+                            rev,
+                            str(raw.get("payMethod")),
+                            toDateTime(raw.get("bizTime"))
+                    ));
+                }
             }
             if (noCost) {
                 noCostCount++;
             }
         }
+        PlatformFeeCalc.Result feeCalc = PlatformFeeCalc.calculate(mainFeeLines);
+        BigDecimal techServiceFee = feeCalc.getTechServiceFee();
+        BigDecimal payChannelFee = feeCalc.getPayChannelFee();
         BigDecimal gross = revMain.subtract(costMain);
         BigDecimal priorAdjust = revAdj.subtract(costAdj);
 
@@ -153,8 +172,14 @@ public class ProfitReportService {
         addRow(resp, "grossProfit", "毛利", gross, true, "毛利 = 实收金额 − 移动加权成本(§13.1 定死)");
         addRow(resp, "purchaseTax", "采购税费(3%)", purchaseTax.negate(), false,
                 "当月已确认采购入库金额 × 3%(统一税费,不改动商品原进货单价)");
+        addRow(resp, "techServiceFee", "机器技术服务费(1%/3.5%)", techServiceFee.negate(), false,
+                String.format("2026-07-01起按单计提:含元气系(元气森林/外星人/好自在) %d 单(¥%s)×1%% + 非元气 %d 单(¥%s)×3.5%%,逐行向下取整到分",
+                        feeCalc.getYuanqiOrderCount(), plain(feeCalc.getYuanqiOrderSales()),
+                        feeCalc.getOtherOrderCount(), plain(feeCalc.getOtherOrderSales())));
+        addRow(resp, "payChannelFee", "支付通道费(0.6%)", payChannelFee.negate(), false,
+                "微信/支付宝通道费,按单笔订单实收 × 0.6% 计提(元气森林后台「我的收入」未扣此项)");
         addRow(resp, "platformFee", PlLine.PLATFORM_FEE.getLabel(), fee, false,
-                "平台这个月吃掉了我多少钱(平台结算单核销时入账)");
+                "手工录入的平台结算单手续费(平台结算单核销时入账)");
         addRow(resp, "miscExpense", PlLine.MISC_EXPENSE.getLabel(), misc, false,
                 "电费/维修/杂支/设备购置(设备另进台账,现金支出记杂费)");
         addRow(resp, "shrinkage", PlLine.SHRINKAGE.getLabel(), lossRow.negate(), false,
@@ -174,10 +199,12 @@ public class ProfitReportService {
                         : String.format("锁账后补导 %d 笔:收入 %s − 成本 %s(旧月份报表永不重算,由本行承接,P0-2)",
                         adjCount, plain(revAdj), plain(costAdj)));
 
-        BigDecimal operating = gross.subtract(purchaseTax).add(fee).add(misc).subtract(lossRow).add(costAdjustFlow)
+        BigDecimal operating = gross.subtract(purchaseTax)
+                .subtract(techServiceFee).subtract(payChannelFee)
+                .add(fee).add(misc).subtract(lossRow).add(costAdjustFlow)
                 .add(claimIncome).add(offlineIncome).add(subsidyIncome).add(priorAdjust);
         addRow(resp, "operatingProfit", "经营利润", operating, true,
-                "毛利 − 采购税费(3%) − 平台手续费 − 杂费 − 损耗 ± 成本调整 + 其他收入 ± 上期调整");
+                "毛利 − 采购税费(3%) − 技术服务费 − 支付通道费(0.6%) − 平台手续费 − 杂费 − 损耗 ± 成本调整 + 其他收入 ± 上期调整");
         resp.setOperatingProfit(scale2(operating));
 
         // ---- 锁账标记 + lock_diff_note(已核销结算单只提示不改状态) ----
@@ -255,6 +282,30 @@ public class ProfitReportService {
             return ((Date) raw).toLocalDate();
         }
         return LocalDate.parse(String.valueOf(raw));
+    }
+
+    private static LocalDateTime toDateTime(Object raw) {
+        if (raw == null) {
+            return null;
+        }
+        if (raw instanceof LocalDateTime) {
+            return (LocalDateTime) raw;
+        }
+        if (raw instanceof Timestamp) {
+            return ((Timestamp) raw).toLocalDateTime();
+        }
+        if (raw instanceof Date) {
+            return ((Date) raw).toLocalDate().atStartOfDay();
+        }
+        String text = String.valueOf(raw).trim();
+        if (text.isEmpty()) {
+            return null;
+        }
+        return LocalDateTime.parse(text.replace(' ', 'T'));
+    }
+
+    private static String str(Object raw) {
+        return raw == null ? null : String.valueOf(raw);
     }
 
     private static BigDecimal net(Map<String, BigDecimal> lineNet, PlLine line) {

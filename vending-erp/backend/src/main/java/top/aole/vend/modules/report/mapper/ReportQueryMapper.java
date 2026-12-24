@@ -37,7 +37,7 @@ public interface ReportQueryMapper {
     List<Map<String, Object>> productRefCosts();
 
     /** 成本引擎输入②:全部销售事件(含未绑定行 product_id NULL,单独出「未绑定」聚合行) */
-    @Select("SELECT id, order_no, product_id, machine_id, qty, amount_received, pay_method, order_type, biz_time, biz_period " +
+    @Select("SELECT id, order_no, product_id, alias_name_raw, machine_id, qty, amount_received, pay_method, order_type, biz_time, biz_period " +
             "FROM yc_vend_sale_record WHERE is_deleted=0 ORDER BY biz_time, id")
     List<SaleEvent> saleEvents();
 

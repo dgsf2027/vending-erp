@@ -54,9 +54,13 @@ public interface FinReportQueryMapper {
     BigDecimal purchaseTaxByBookPeriod(@Param("period") String period);
 
     /** 某入账月全部销售行(利润表口径原料;成本用 CostEngine replay 按 saleId 结转,不依赖回写) */
-    @Select("SELECT id, amount_received AS amountReceived, order_type AS orderType, " +
-            "product_id AS productId, biz_period AS bizPeriod, book_period AS bookPeriod " +
-            "FROM yc_vend_sale_record WHERE book_period=#{period} AND is_deleted=0")
+    @Select("SELECT s.id, s.order_no AS orderNo, s.amount_received AS amountReceived, s.order_type AS orderType, " +
+            "s.product_id AS productId, s.alias_name_raw AS aliasNameRaw, s.pay_method AS payMethod, " +
+            "s.biz_time AS bizTime, s.biz_period AS bizPeriod, s.book_period AS bookPeriod, " +
+            "p.product_name AS productName " +
+            "FROM yc_vend_sale_record s " +
+            "LEFT JOIN yc_vend_product p ON p.id = s.product_id " +
+            "WHERE s.book_period=#{period} AND s.is_deleted=0")
     List<Map<String, Object>> salesByBookPeriod(@Param("period") String period);
 
     // ============================== lock_diff_note 通道 ==============================

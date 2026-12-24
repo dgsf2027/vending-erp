@@ -137,6 +137,10 @@ public final class DashboardDtos {
         private int purchaseDocCount;
 
         // ---- 费用、损耗与经营利润 ----
+        private BigDecimal techServiceFeeAmt;
+        private BigDecimal payChannelFeeAmt;
+        private int yuanqiOrderCount;
+        private int otherOrderCount;
         private BigDecimal platformFeeAmt;
         private BigDecimal expenseAmt;
         private BigDecimal lossAmt;

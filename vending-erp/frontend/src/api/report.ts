@@ -354,6 +354,10 @@ export interface DashboardResp {
   purchaseQty: number
   purchaseDocCount: number
 
+  techServiceFeeAmt?: number
+  payChannelFeeAmt?: number
+  yuanqiOrderCount?: number
+  otherOrderCount?: number
   platformFeeAmt: number
   expenseAmt: number
   lossAmt: number

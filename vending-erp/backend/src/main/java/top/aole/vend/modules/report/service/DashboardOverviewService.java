@@ -4,6 +4,7 @@ import cn.hutool.core.util.StrUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import top.aole.vend.common.util.PlatformFeeCalc;
 import top.aole.vend.common.util.PurchaseTax;
 import top.aole.vend.modules.basedata.domain.entity.Machine;
 import top.aole.vend.modules.basedata.domain.entity.Product;
@@ -170,9 +171,10 @@ public class DashboardOverviewService {
         // ---- 费用 / 损耗 / 补贴 / 经营利润 ----
         String fromPeriod = rangeStart(scope, period);
         String toPeriod = rangeEnd(scope, period);
+        PlatformFeeCalc.Result feeCalc = PlatformFeeCalc.calculate(curr.feeLines);
         fillProfitLines(resp, scope, period, fromPeriod, toPeriod,
                 curr.hasCostData ? curr.costedSalesAmt.subtract(curr.costAmt) : (curr.totalNonTestRows == 0 ? BigDecimal.ZERO : null),
-                curr.costedSalesAmt, curr.purchaseTaxAmt);
+                curr.costedSalesAmt, curr.purchaseTaxAmt, feeCalc);
 
         // ---- 环/同比 ----
         if (SCOPE_MONTH.equals(scope)) {
@@ -243,6 +245,18 @@ public class DashboardOverviewService {
 
             st.salesAmt = st.salesAmt.add(amt);
             st.salesQty = st.salesQty.add(signedQty);
+            if (!zeroRev && amt.signum() != 0) {
+                Product prodForFee = s.getProductId() == null ? null : products.get(s.getProductId());
+                st.feeLines.add(new PlatformFeeCalc.SaleLine(
+                        s.getId(),
+                        s.getOrderNo(),
+                        s.getAliasNameRaw(),
+                        prodForFee == null ? null : prodForFee.getProductName(),
+                        amt,
+                        s.getPayMethod(),
+                        s.getBizTime()
+                ));
+            }
             if (refund) {
                 st.refundCount++;
                 st.refundAmt = st.refundAmt.add(rawAmt.abs());
@@ -392,7 +406,7 @@ public class DashboardOverviewService {
     private void fillProfitLines(DashboardResp resp, String scope, String period,
                                  String fromPeriod, String toPeriod,
                                  BigDecimal grossProfit, BigDecimal costedSalesAmt,
-                                 BigDecimal purchaseTaxAmt) {
+                                 BigDecimal purchaseTaxAmt, PlatformFeeCalc.Result feeCalc) {
         Map<String, BigDecimal> lineNet = new HashMap<>();
         List<MoneyDtos.PlSummaryRow> plRows = cashFlowQueryService.plMonthlySummary(fromPeriod, toPeriod);
         if (plRows != null) {
@@ -423,12 +437,18 @@ public class DashboardOverviewService {
         BigDecimal lossDocAmt = shrink == null ? BigDecimal.ZERO : nz(shrink.getLossAmount());
         BigDecimal compensatedAmt = shrink == null ? BigDecimal.ZERO : nz(shrink.getCompensatedAmount());
 
+        BigDecimal techServiceFeeAmt = feeCalc == null ? BigDecimal.ZERO : nz(feeCalc.getTechServiceFee());
+        BigDecimal payChannelFeeAmt = feeCalc == null ? BigDecimal.ZERO : nz(feeCalc.getPayChannelFee());
         BigDecimal platformFeeAmt = feeNet.negate();
         BigDecimal expenseAmt = miscNet.negate();
         BigDecimal lossAmt = lossDocAmt.subtract(shrinkFlowNet);
         BigDecimal netLossAmt = lossAmt.subtract(compensatedAmt);
         BigDecimal otherIncomeAmt = claimIncomeNet.add(offlineIncomeNet).add(subsidyFlowNet).add(subsidyDeduction);
 
+        resp.setTechServiceFeeAmt(scale2(techServiceFeeAmt));
+        resp.setPayChannelFeeAmt(scale2(payChannelFeeAmt));
+        resp.setYuanqiOrderCount(feeCalc == null ? 0 : feeCalc.getYuanqiOrderCount());
+        resp.setOtherOrderCount(feeCalc == null ? 0 : feeCalc.getOtherOrderCount());
         resp.setPlatformFeeAmt(scale2(platformFeeAmt));
         resp.setExpenseAmt(scale2(expenseAmt));
         resp.setLossAmt(scale2(lossAmt));
@@ -440,6 +460,8 @@ public class DashboardOverviewService {
         if (grossProfit != null) {
             BigDecimal operating = grossProfit
                     .subtract(nz(purchaseTaxAmt))
+                    .subtract(techServiceFeeAmt)
+                    .subtract(payChannelFeeAmt)
                     .subtract(platformFeeAmt)
                     .subtract(expenseAmt)
                     .subtract(lossAmt)
@@ -894,6 +916,7 @@ public class DashboardOverviewService {
 
         final Set<Long> activeMachineIds = new HashSet<>();
         final Set<Long> soldProductIds = new HashSet<>();
+        final List<PlatformFeeCalc.SaleLine> feeLines = new ArrayList<>();
 
         final List<DashboardTrendRow> trend = new ArrayList<>();
         final List<DashboardMachineRow> machineRows = new ArrayList<>();

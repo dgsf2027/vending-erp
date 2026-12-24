@@ -259,7 +259,12 @@ const profitStructure = computed(() => {
   const costPct = Math.max(0, Math.min(100, (Number(d.costAmt ?? 0) / base) * 100))
   const expenseTotal = Math.max(
     0,
-    Number(d.purchaseTaxAmt ?? 0) + Number(d.platformFeeAmt ?? 0) + Number(d.expenseAmt ?? 0) + Number(d.lossAmt ?? 0),
+    Number(d.purchaseTaxAmt ?? 0) +
+      Number(d.techServiceFeeAmt ?? 0) +
+      Number(d.payChannelFeeAmt ?? 0) +
+      Number(d.platformFeeAmt ?? 0) +
+      Number(d.expenseAmt ?? 0) +
+      Number(d.lossAmt ?? 0),
   )
   const expPct = Math.max(0, Math.min(100 - costPct, (expenseTotal / base) * 100))
   const netPct = Math.max(0, 100 - costPct - expPct)
@@ -622,10 +627,14 @@ onMounted(async () => {
             {{ money2(dash?.operatingProfit) }}
           </div>
           <div class="sub-metrics">
-            <span class="mini">税费(3%) {{ money(dash?.purchaseTaxAmt) }} · 手续费 {{ money(dash?.platformFeeAmt) }} · 杂费 {{ money(dash?.expenseAmt) }} · 损耗 {{ money(dash?.lossAmt) }}</span>
+            <span class="mini">
+              技术费 {{ money2(dash?.techServiceFeeAmt) }} · 通道费(0.6%) {{ money2(dash?.payChannelFeeAmt) }} · 采购税(3%) {{ money(dash?.purchaseTaxAmt) }}
+              <template v-if="Number(dash?.platformFeeAmt ?? 0) !== 0"> · 结算手续费 {{ money(dash?.platformFeeAmt) }}</template>
+              · 杂费 {{ money(dash?.expenseAmt) }} · 损耗 {{ money(dash?.lossAmt) }}
+            </span>
           </div>
           <div class="human">
-            人话:毛利扣完采购税费、手续费、杂费、损耗再加赔付/补贴({{ money(dash?.otherIncomeAmt) }})后真正落袋的利润。
+            人话:毛利扣完技术服务费(含元气系 {{ dash?.yuanqiOrderCount ?? 0 }} 单1%/非元气 {{ dash?.otherOrderCount ?? 0 }} 单3.5%)、通道费(0.6%)、采购税、杂费与损耗后真正落袋的利润。
           </div>
         </div>
 
