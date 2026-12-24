@@ -11,10 +11,12 @@ import { importsApi, type ImportBatch } from '@/api/imports'
 import { useTour } from '@/composables/useTour'
 import { isOffline, pendingTasks, replayQueue, replaying } from '@/utils/offline-queue'
 import { clearSession, getToken } from '@/utils/session'
+import { useUsagePing } from '@/utils/useUsagePing'
 // 2026-08-19 邀请码注册上线:身份来自登录会话
 const sessionName = localStorage.getItem('vend_user_name') || ''
 const sessionRole = localStorage.getItem('vend_user_role') || ''
 const cofix = useCofixBridge()
+useUsagePing()
 function logout() { cofix.teardown(); clearSession(); window.location.href = '/login' }
 
 /**
