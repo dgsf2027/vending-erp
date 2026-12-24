@@ -513,3 +513,57 @@ export function pagePriceLogs(params: {
 }): Promise<PageResult<PriceLog>> {
   return request.get('/v1/basedata/price-logs', { params })
 }
+
+
+// ---------- P0-3 AI-First SKU 极速建档、规范名预览与 T0 自动归集撤销 ----------
+
+export interface DuplicateCandidate {
+  productId: number
+  skuCode: string
+  productName: string
+  barcode?: string | null
+  productStatus?: string | null
+  matchType: 'EXACT_BARCODE' | 'EXACT_CANONICAL' | 'SIMILAR_CANDIDATE' | string
+  score: number
+  reason: string
+}
+
+export interface ProductSmartDraftResp {
+  brand: string
+  coreName: string
+  flavor: string
+  spec: string
+  canonicalName: string
+  originalRawName: string
+  barcode: string
+  category: string
+  unit: string
+  boxSpec: number | null
+  shelfLifeDays: number | null
+  refCost: number | null
+  refPrice: number | null
+  remark: string | null
+  fieldStates: Record<string, 'green' | 'amber' | 'blue' | string>
+  duplicateCandidates: DuplicateCandidate[]
+  llmCallId?: number | null
+  sourceMode?: string | null
+  degraded?: boolean
+  degradedReason?: string | null
+}
+
+export function smartDraftProduct(payload: { rawText?: string; barcode?: string }): Promise<ProductSmartDraftResp> {
+  return request.post('/v1/basedata/products/smart-draft', payload)
+}
+
+export function normalizeProductName(payload: {
+  productName: string
+  brand?: string
+  flavor?: string
+  spec?: string
+}): Promise<{ originalName: string; canonicalName: string; changed: boolean; brand: string; sizeSignatures: string[] }> {
+  return request.post('/v1/basedata/products/normalize-name', payload)
+}
+
+export function revokeAutoAliasPending(id: number): Promise<void> {
+  return request.post(`/v1/basedata/alias-pending/${id}/revoke-auto`)
+}

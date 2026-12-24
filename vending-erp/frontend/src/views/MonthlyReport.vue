@@ -27,7 +27,7 @@ const pkg = ref<MonthlyPackage | null>(null)
 const report = ref<AnalysisReport | null>(null)
 const board = ref<CalendarBoard | null>(null)
 const models = ref<AiModelRow[]>([])
-const activeTab = ref('inventory')
+const activeTab = ref('analysis')
 const loading = ref(false)
 const reportLoading = ref(false)
 

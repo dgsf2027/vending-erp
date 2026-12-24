@@ -114,3 +114,29 @@ export function planDetail(id: number): Promise<PlanDetailResp> {
 export function clearanceAlerts(): Promise<ClearanceAlertRow[]> {
   return request.get('/v1/replenish/clearance-alerts')
 }
+
+
+export interface WarehouseShortfallRow {
+  productId: number
+  productName: string
+  demandQty: number
+  warehouseQty: number
+  shortfallQty: number
+}
+
+export interface ReplenishBriefResp {
+  planDate: string
+  dataAsOf?: string | null
+  staleDays: number
+  summary: string
+  conclusions: import('./ai').ConclusionItem[]
+  evidenceMap: Record<string, import('./ai').EvidenceItem>
+  warehouseShortfalls: WarehouseShortfallRow[]
+  urgentRowCount: number
+  llmCallId?: number | null
+  model?: string | null
+}
+
+export function replenishBrief(planDate?: string, force = false): Promise<ReplenishBriefResp> {
+  return request.get('/v1/replenish/brief', { params: { planDate: planDate || undefined, force } })
+}

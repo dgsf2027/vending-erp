@@ -3,7 +3,8 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
-  clearanceAlerts, ignorePlan, machineSuggestions, planDetail, purchaseSuggestions, recalc,
+  clearanceAlerts, ignorePlan, machineSuggestions, planDetail, purchaseSuggestions, recalc, replenishBrief,
+  type ReplenishBriefResp,
   type ClearanceAlertRow, type PlanDetailResp, type PlanRow, type SuggestionsResp,
 } from '@/api/replenish'
 import {
@@ -11,6 +12,10 @@ import {
   type ReplenishConfig,
 } from '@/api/basedata'
 import { generateTickets } from '@/api/prekit'
+import { aiApi, type EvidenceItem } from '@/api/ai'
+import LlmTransparencyBadge from '@/components/ai/LlmTransparencyBadge.vue'
+import MockBadge from '@/components/ai/MockBadge.vue'
+import VendDrillDownDrawer from '@/components/ai/VendDrillDownDrawer.vue'
 
 /**
  * AI 补货提示页(M2-1/M2-2,对照 mockup p2):
@@ -25,6 +30,40 @@ const machineData = ref<SuggestionsResp | null>(null)
 const purchaseData = ref<SuggestionsResp | null>(null)
 const globalCfg = ref<ReplenishConfig | null>(null)
 
+// ---------- P1-2 页级 3 句 AI 补货行动简报 + 仓库缺口统筹 ----------
+const brief = ref<ReplenishBriefResp | null>(null)
+const briefLoading = ref(false)
+const briefDrillVisible = ref(false)
+const briefEvidence = computed<EvidenceItem[]>(() =>
+  brief.value ? Object.values(brief.value.evidenceMap ?? {}) : [],
+)
+async function loadBrief(force = false) {
+  briefLoading.value = true
+  try {
+    brief.value = await replenishBrief(undefined, force)
+  } catch {
+    brief.value = null
+  } finally {
+    briefLoading.value = false
+  }
+}
+function checkAllUrgent() {
+  let count = 0
+  for (const r of machineRows.value) {
+    const urg = String(detailOf(r).urgency ?? '')
+    if (urg === '缺货' || urg === '急' || Number(r.currentQty ?? 0) <= 0) {
+      machineChecked[r.id] = true
+      count++
+    }
+  }
+  if (count === 0) {
+    ElMessage.info('当前没有「缺货/急」行，可直接勾选常规补货行')
+  } else {
+    ElMessage.success(`已勾选 ${count} 条急缺货道建议行，可直接生成配货单`)
+  }
+}
+
+
 async function load() {
   loading.value = true
   try {
@@ -37,6 +76,7 @@ async function load() {
     purchaseData.value = p
     globalCfg.value = cfg
     clearAlerts.value = alerts
+    loadBrief(false)
   } finally {
     loading.value = false
   }
@@ -125,7 +165,15 @@ async function doRecalc() {
 // ---------- 忽略 ----------
 async function doIgnore(row: PlanRow) {
   await ignorePlan(row.id)
-  ElMessage.success('已忽略(重算不会再生成,可在历史里恢复)')
+  aiApi.feedback({
+    scene: 'explain',
+    llmCallId: row.llmCallId ?? null,
+    refType: 'replenish_plan',
+    refId: String(row.id),
+    actionType: 'OVERRIDE',
+    reasonNote: `人工忽略补货建议 ${row.productName ?? ''}`,
+  }).catch(() => {})
+  ElMessage.success('已忽略(已记录反哺并保留历史可恢复)')
   await load()
 }
 
@@ -241,12 +289,58 @@ const trim = (v: number | string | null | undefined) =>
       💡 两件事别混:<b>机器侧</b>去了就补满(跑一趟的人力比压几瓶货贵);<b>仓库侧</b>才用公式算"该向供应商订多少"。慢销品不套公式,直接 min/max 补满。
     </p>
 
-    <!-- 🤖 AI 摘要(mockup p2 有,页级 LLM 汇总属 AI 全家桶 → 灰位占位) -->
-    <div class="ai-summary-dim mb-12px">
-      🤖 <b>AI 摘要</b>:把整页建议汇成三句人话(共需补多少件 · 缺口要不要先采购 · 先补哪台机)
-      <span class="chip c-gray">里程碑 4 开放(AI 全家桶)</span>
-      <span class="mini">现在每行的 🔬 已能看单条建议的算法与 AI 解释</span>
-    </div>
+    <!-- P1-2 今日补货与备货 3 句行动简报卡(原灰占位已点亮 + 仓库够不够发校验 + 一键选急缺) -->
+    <el-card shadow="never" class="mb-12px" data-block="replenish-ai-brief" v-loading="briefLoading">
+      <div class="flex items-center justify-between flex-wrap gap-8px mb-8px">
+        <div class="flex items-center gap-6px flex-wrap">
+          <b>🚚 今日补货 3 句行动简报</b>
+          <MockBadge v-if="brief" :mode="brief.model" />
+          <LlmTransparencyBadge v-if="brief?.llmCallId" :call-id="brief.llmCallId" size="mini" />
+        </div>
+        <div class="flex items-center gap-6px flex-wrap">
+          <el-button size="small" type="warning" plain :disabled="isStale" @click="checkAllUrgent">
+            ⚡ 一键选全部急缺行
+          </el-button>
+          <el-button link type="primary" size="small" @click="briefDrillVisible = true">下钻证据 ›</el-button>
+          <el-button link size="small" @click="loadBrief(true)">刷新简报</el-button>
+        </div>
+      </div>
+      <div v-if="brief?.conclusions?.length" class="flex flex-col gap-6px">
+        <div v-for="(c, i) in brief.conclusions" :key="i" class="flex items-center justify-between flex-wrap gap-6px text-13px">
+          <span>{{ c.kind === 'blocker' ? '🔴' : c.kind === 'action' ? '🟡' : '🟢' }} <b>{{ c.title }}</b>：{{ c.summary }}</span>
+          <el-button v-if="c.actionLink" link type="primary" size="small" @click="router.push(c.actionLink)">
+            {{ c.actionLabel || '前往 →' }}
+          </el-button>
+        </div>
+      </div>
+      <el-alert
+        v-if="brief?.warehouseShortfalls?.length"
+        type="warning"
+        :closable="false"
+        show-icon
+        style="margin-top: 8px"
+      >
+        <template #title>
+          仓库现货不足提醒（{{ brief.warehouseShortfalls.length }} 个 SKU）：请先补采或缩减带出量
+        </template>
+        <div class="mini" style="margin-top: 2px">
+          <span v-for="(sf, idx) in brief.warehouseShortfalls.slice(0, 4)" :key="sf.productId">
+            {{ idx > 0 ? '；' : '' }}<b>{{ sf.productName }}</b>（需 {{ sf.demandQty }} / 仓仅 {{ sf.warehouseQty }}，缺 {{ sf.shortfallQty }}）
+          </span>
+        </div>
+      </el-alert>
+    </el-card>
+
+    <VendDrillDownDrawer
+      v-model:visible="briefDrillVisible"
+      title="今日补货 3 句行动简报"
+      :question="brief?.summary"
+      :data-as-of="brief?.dataAsOf"
+      logic-note="单次页级汇总(24h幂等)：确定性引擎算死件数、缺口与紧急度，AI 仅做 3 句人话提炼。"
+      :evidence-list="briefEvidence"
+      :llm-call-id="brief?.llmCallId"
+      :model="brief?.model"
+    />
 
     <el-tabs v-model="activeTab" :class="{ 'stale-dim': isStale }">
       <!-- ============ 机器侧 Tab ============ -->

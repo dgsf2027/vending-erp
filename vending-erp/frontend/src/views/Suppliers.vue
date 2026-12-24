@@ -8,6 +8,8 @@ import {
   type PaymentRow, type StatementResp, type SupplierOverviewRow,
 } from '@/api/settle'
 import { listAccounts, uploadAttachment, type AccountRow } from '@/api/money'
+import VoucherTopFlipBar from '@/components/money/VoucherTopFlipBar.vue'
+import EntityCheckupCard from '@/components/ai/EntityCheckupCard.vue'
 
 /**
  * 供应商往来页(M3-2,对照 mockup p8):跟谁拿货、什么价、欠多少、结了没。
@@ -312,6 +314,9 @@ function exportStatement() {
       应付余额 = 期初 + 含税拿货(货款×1.03) − 退货 − 兑换抵扣 − 已付,<b>系统实时算,不用人记</b>;对账单一键导出发微信给供应商核对。
     </p>
 
+    <!-- P0-4 顶部翻转供应商付款凭证投喂区 -->
+    <VoucherTopFlipBar default-kind="payment" @created="load" />
+
     <!-- ⚡任务来源 + 编号流程条(七律#2:领着人干活) -->
     <el-alert type="info" :closable="false" class="mb-12">
       <template #title>
@@ -369,6 +374,7 @@ function exportStatement() {
 
     <!-- 选中供应商详情:结算单链 / 付款记录 / 待抵扣 / 对账单 -->
     <template v-if="selected">
+      <EntityCheckupCard kind="supplier" :entity-id="selected.supplierId" />
       <el-card shadow="never" class="mb-12" v-loading="detailLoading">
         <h3 class="card-h">
           🧾 {{ selected.supplierName }} · 结算单链

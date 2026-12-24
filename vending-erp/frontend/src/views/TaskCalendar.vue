@@ -13,6 +13,9 @@ import {
   type UserRole,
 } from '@/api/task'
 import { currentUserName } from '@/api/basedata'
+import { aiApi, type TaskNlDraftResp } from '@/api/ai'
+import LlmTransparencyBadge from '@/components/ai/LlmTransparencyBadge.vue'
+import MockBadge from '@/components/ai/MockBadge.vue'
 
 /**
  * 任务日历(M2-6,对照 mockup p12 任务日历卡):
@@ -46,6 +49,51 @@ async function load() {
   }
 }
 onMounted(load)
+
+
+// P2-2 大白话新建固定任务 + 未来 14 天排班确定性试算预览
+const nlTaskText = ref('')
+const nlTaskLoading = ref(false)
+const nlTaskSaving = ref(false)
+const nlTaskDraft = ref<TaskNlDraftResp | null>(null)
+const TASK_PRESETS = ['每周五让补货员盘点一次', '每月2号财务核对账户现金', '每3天补货员补货巡检']
+
+async function runNlTaskDraft(preset?: string) {
+  const txt = preset ?? nlTaskText.value
+  if (!txt.trim()) {
+    ElMessage.warning('请输入想要新建的固定任务，如“每周五让补货员盘点一次”')
+    return
+  }
+  nlTaskText.value = txt
+  nlTaskLoading.value = true
+  try {
+    nlTaskDraft.value = await aiApi.draftRoutineTask(txt.trim(), false)
+  } catch (e: unknown) {
+    ElMessage.warning((e as Error)?.message || '任务起草失败')
+  } finally {
+    nlTaskLoading.value = false
+  }
+}
+
+async function saveNlTaskDraft() {
+  if (!nlTaskDraft.value) return
+  nlTaskSaving.value = true
+  try {
+    await taskApi.createDef({
+      taskName: nlTaskDraft.value.taskName,
+      cycleType: nlTaskDraft.value.cycleType,
+      cycleValue: nlTaskDraft.value.cycleValue,
+      assigneeRole: nlTaskDraft.value.assigneeRole,
+      checkType: nlTaskDraft.value.checkType || undefined,
+    })
+    ElMessage.success(`固定任务「${nlTaskDraft.value.taskName}」已创建并接入系统校验`)
+    nlTaskDraft.value = null
+    nlTaskText.value = ''
+    await load()
+  } finally {
+    nlTaskSaving.value = false
+  }
+}
 
 const activeRoles = computed(() => roles.value.filter((r) => r.status === 1))
 
@@ -143,6 +191,61 @@ const checkLabel = (t?: string | null) => (t ? (CHECK_LABELS[t] ?? t) : '纯手�
       ⚡ <b>任务从哪来:</b>固定任务引擎按周期自动生成(导数据每日 / 补货巡检每3天 / 盘点每月1日…),按角色派给当班的人;
       <b>怎么算完成:</b>系统校验自动打勾 ✅(导数据=真收到文件,不是打勾就算);拿不到校验只能「手动补标」🟡 留痕;
       逾期未完成 → 次日 🔴 红灯。任何任务可 ↪ 转派(谁转给谁、为什么,永远可查)。
+    </div>
+
+    <!-- P2-2 顶部翻转：大白话新建固定任务 + 未来 14 天排班试算预览 -->
+    <div class="ledger-card" data-block="task-nl-topflip" style="background: #f6f9fe; border: 1px dashed #9cc0f2">
+      <div class="flex items-center justify-between flex-wrap gap-6px mb-6px">
+        <b>💬 用大白话新建固定任务（自动匹配角色与系统校验 + 预览未来 14 天排班）</b>
+        <div class="flex items-center gap-6px">
+          <MockBadge v-if="nlTaskDraft" :mode="nlTaskDraft.model" />
+          <LlmTransparencyBadge v-if="nlTaskDraft?.llmCallId" :call-id="nlTaskDraft.llmCallId" size="mini" />
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:6px">
+        <el-input
+          v-model="nlTaskText"
+          size="small"
+          clearable
+          placeholder="例：每周五让补货员盘点一次 / 每月2号财务核对账户现金"
+          style="flex:1;min-width:220px"
+          @keyup.enter="runNlTaskDraft()"
+        />
+        <el-button size="small" type="primary" :loading="nlTaskLoading" @click="runNlTaskDraft()">起草并预览14天排班</el-button>
+      </div>
+      <div class="flex items-center gap-6px flex-wrap">
+        <span v-for="ex in TASK_PRESETS" :key="ex" class="chip c-blue" style="cursor:pointer" @click="runNlTaskDraft(ex)">{{ ex }}</span>
+      </div>
+
+      <div v-if="nlTaskDraft" style="margin-top:10px;padding-top:10px;border-top:1px solid #dbeafe">
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px;margin-bottom:8px">
+          <div>
+            <div class="mini">任务名（软锁可改）</div>
+            <el-input v-model="nlTaskDraft.taskName" size="small" />
+          </div>
+          <div>
+            <div class="mini">周期 🟢</div>
+            <div class="text-13px" style="padding-top:4px"><b>{{ nlTaskDraft.cycleRule }}</b> ({{ nlTaskDraft.cycleType }}={{ nlTaskDraft.cycleValue }})</div>
+          </div>
+          <div>
+            <div class="mini">责任角色 🟢</div>
+            <div class="text-13px" style="padding-top:4px"><b>{{ ROLE_LABELS[nlTaskDraft.assigneeRole] || nlTaskDraft.assigneeRole }}</b></div>
+          </div>
+          <div>
+            <div class="mini">系统校验 {{ nlTaskDraft.manualOnlyWarning ? '🟡纯手动' : '🟢自动校验' }}</div>
+            <div class="mini" style="padding-top:4px">{{ nlTaskDraft.autoCheckRule }}</div>
+          </div>
+        </div>
+        <div class="mini" style="margin-bottom:8px">
+          📅 <b>未来 14 天触发日期试算</b>：
+          <span v-for="d in nlTaskDraft.previewDates14d" :key="d" class="chip c-green" style="margin-right:4px">{{ d }}</span>
+          <span v-if="!nlTaskDraft.previewDates14d.length" class="chip c-gray">未来14天无触发（将在下个周期日触发）</span>
+        </div>
+        <div class="flex justify-end gap-8px">
+          <el-button size="small" @click="nlTaskDraft = null">取消</el-button>
+          <el-button size="small" type="primary" :loading="nlTaskSaving" @click="saveNlTaskDraft">确认保存固定任务 →</el-button>
+        </div>
+      </div>
     </div>
 
     <!-- 逾期红灯 -->

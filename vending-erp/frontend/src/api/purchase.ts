@@ -400,19 +400,38 @@ export interface PurchasePhotoLine {
   unitPrice: number | null
   sourceAmount: number | null
   calculatedAmount: number | null
+  lastUnitPrice?: number | null
+  priceChangePct?: number | null
+  priceAlert?: boolean
+  fieldState?: 'green' | 'yellow' | 'excluded'
   crossedOut: boolean
   uncertain: boolean
   warnings: string[]
+}
+export interface PurchaseSupplierCandidate {
+  supplierId: number
+  supplierName: string
+  score: number
 }
 export interface PurchasePhotoPreview {
   documentNo: string | null
   bizDate: string | null
   supplierName: string | null
   supplierId: number | null
+  supplierMatchKind?: 'exact' | 'suggested' | 'none'
+  supplierCandidates?: PurchaseSupplierCandidate[]
   declaredTotal: number | null
   calculatedTotal: number
+  taxAmount?: number
+  taxIncludedTotal?: number
   rows: PurchasePhotoLine[]
   warnings: string[]
+  duplicateWarnings?: string[]
+  hardStopReasons?: string[]
+  llmCallId?: number | null
+  degraded?: boolean
+  degradedReason?: string | null
+  sourceMode?: string
 }
 export interface PurchasePhotoDraft {
   documentNo: string | null
@@ -424,15 +443,18 @@ export interface PurchasePhotoDraft {
     boxSpec: number | null; boxCount: number | null; boxPrice: number | null; totalPrice: number
   }>
 }
-export function previewPurchasePhoto(file: File, signal?: AbortSignal): Promise<PurchasePhotoPreview> {
+export function previewPurchasePhoto(file: File, signal?: AbortSignal, graceful = true): Promise<PurchasePhotoPreview> {
   const data = new FormData()
   data.append('file', file)
-  // 视觉识别允许后端等待 120 秒；此请求留出上传、处理与响应的余量。
   return request.post('/v1/purchase/import/receipt/photo-preview', data, {
+    params: { graceful },
     timeout: 150000,
     signal,
     silentError: true,
   })
+}
+export function previewPurchaseText(text: string): Promise<PurchasePhotoPreview> {
+  return request.post('/v1/purchase/import/receipt/text-preview', { text }, { timeout: 60000 })
 }
 export function purchaseImportTemplate(kind: PurchaseImportKind): Promise<Blob> {
   return request.get(`/v1/purchase/import/${kind}/template`, { responseType: 'blob' })

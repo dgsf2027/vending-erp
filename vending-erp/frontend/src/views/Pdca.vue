@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { aiApi } from '@/api/ai'
+import LlmTransparencyBadge from '@/components/ai/LlmTransparencyBadge.vue'
 import {
   pdcaApi,
   SCENES,
@@ -156,6 +158,9 @@ const metricPreview = ref<MetricValue | null>(null)
 const selectedMetric = computed(() => metrics.value.find((m) => m.key === form.metricKey))
 
 function openCreate() {
+  draftSeq++
+  nlDrafting.value = false
+  measureTouched.value = false
   editingId.value = null
   Object.assign(form, {
     sourceScene: '盘点',
@@ -170,11 +175,15 @@ function openCreate() {
     sourceRefType: null,
     sourceRefId: null,
     aiDraft: false,
+    llmCallId: null,
   })
   metricPreview.value = null
   dialogVisible.value = true
 }
 function openEdit(row: ItemRow) {
+  draftSeq++
+  nlDrafting.value = false
+  measureTouched.value = false
   editingId.value = row.id
   Object.assign(form, {
     sourceScene: row.sourceScene,
@@ -189,6 +198,7 @@ function openEdit(row: ItemRow) {
     sourceRefType: row.sourceRefType,
     sourceRefId: row.sourceRefId,
     aiDraft: row.aiDraft,
+    llmCallId: row.llmCallId ?? null,
   })
   metricPreview.value = null
   dialogVisible.value = true
@@ -222,7 +232,50 @@ function defaultVerifyDate(): string {
  * 从红/黄灯环节一键起草改进任务:预填 来源环节 + 该环节红灯指标(问题描述)+
  * 验证指标(靶子,取该指标现值)+ 推荐方向(改进措施初稿);用户核对后保存即入清单。
  */
-function draftFromScene(s: BoardScene) {
+
+// P1-3 一句话大白话 AI 起草改进任务
+const nlDraftText = ref('')
+const nlDrafting = ref(false)
+const measureTouched = ref(false)
+let draftSeq = 0
+async function runNlPdcaDraft() {
+  if (!nlDraftText.value.trim()) {
+    ElMessage.warning('请输入要改进的问题，如“2号机老吞货，两周内损耗压到30元以下”')
+    return
+  }
+  const seq = ++draftSeq
+  nlDrafting.value = true
+  try {
+    const res = await aiApi.pdcaDraft({
+      metricName: form.verifyMetric || '经营改进指标',
+      scope: form.sourceScene,
+      context: nlDraftText.value.trim(),
+    })
+    if (seq !== draftSeq || !dialogVisible.value) return
+    if (res.suggestedScene) form.sourceScene = String(res.suggestedScene)
+    if (res.measureTitle) form.problemDesc = String(res.measureTitle)
+    if (res.measureDetail) form.measure = String(res.measureDetail)
+    if (res.suggestedMetricKey) {
+      form.metricKey = String(res.suggestedMetricKey)
+      onMetricChange()
+    }
+    if (!form.verifyDate) form.verifyDate = defaultVerifyDate()
+    form.aiDraft = true
+    form.llmCallId = res.llmCallId != null ? Number(res.llmCallId) : null
+    measureTouched.value = false
+    ElMessage.success('AI 已起草改进措施与验证指标，请核对目标值后保存')
+  } catch (e: unknown) {
+    if (seq === draftSeq && dialogVisible.value) {
+      ElMessage.error((e as Error)?.message || 'AI 起草失败，可手动填写改进措施')
+    }
+  } finally {
+    if (seq === draftSeq) {
+      nlDrafting.value = false
+    }
+  }
+}
+
+async function draftFromScene(s: BoardScene) {
   editingId.value = null
   // 取最差的一盏指标(红 > 黄 > 首个)作为本次改进的验证靶
   const worst =
@@ -245,11 +298,28 @@ function draftFromScene(s: BoardScene) {
     verifyDate: defaultVerifyDate(),
     sourceRefType: 'pdca-board',
     sourceRefId: null,
-    aiDraft: false,
+    aiDraft: true,
+    llmCallId: null,
   })
   metricPreview.value = null
+  nlDrafting.value = false
+  measureTouched.value = false
+  const seq = ++draftSeq
   dialogVisible.value = true
   if (metricKey) previewMetric()
+  try {
+    const aiRes = await aiApi.pdcaDraft({
+      bizKey: `board:${s.scene}:${metricKey || 'general'}`,
+      metricName: worst ? worst.label : s.scene,
+      scope: s.scene,
+      context: s.hint || form.problemDesc,
+    })
+    if (seq !== draftSeq || !dialogVisible.value) return
+    if (aiRes.measureDetail && !measureTouched.value) form.measure = String(aiRes.measureDetail)
+    if (aiRes.llmCallId != null) form.llmCallId = Number(aiRes.llmCallId)
+  } catch {
+    // 8200 降级时沿用本地规则初稿,零阻塞
+  }
 }
 
 function onMetricChange() {
@@ -405,7 +475,7 @@ const dueCount = computed(() => board.value?.dueCount ?? 0)
           <template #default="{ row }">
             <div>{{ row.problemDesc }}</div>
             <div class="mini">→ {{ row.measure }}</div>
-            <el-tag v-if="row.aiDraft" size="small" type="info" style="margin-top: 2px">🤖 AI 起草</el-tag>
+            <el-tag v-if="row.aiDraft" size="small" type="info" style="margin-top: 2px; margin-right: 6px">🤖 AI 起草</el-tag><LlmTransparencyBadge v-if="row.llmCallId" :call-id="row.llmCallId" size="mini" />
           </template>
         </el-table-column>
         <el-table-column label="验证指标" min-width="170">
@@ -460,8 +530,12 @@ const dueCount = computed(() => board.value?.dueCount ?? 0)
     <el-dialog
       v-model="dialogVisible"
       :title="editingId ? '编辑改进任务' : '登记改进任务'"
-      width="620px"
+      width="min(620px, 94vw)"
     >
+      <div v-if="!editingId" style="display:flex;gap:6px;margin-bottom:10px;padding:8px;background:#f6f9fe;border:1px dashed #9cc0f2;border-radius:8px">
+        <el-input v-model="nlDraftText" size="small" clearable placeholder="💬 大白话起草：如“2号机最近老吞货，想两周内把损耗降到30元以下”" @keyup.enter="runNlPdcaDraft" />
+        <el-button size="small" type="primary" :loading="nlDrafting" @click="runNlPdcaDraft">🤖 AI 起草</el-button>
+      </div>
       <el-form label-width="96px" size="small">
         <el-form-item label="来源环节">
           <el-select v-model="form.sourceScene" style="width: 160px">
@@ -472,7 +546,7 @@ const dueCount = computed(() => board.value?.dueCount ?? 0)
           <el-input v-model="form.problemDesc" type="textarea" :rows="2" placeholder="如:过期报损集中在面包" />
         </el-form-item>
         <el-form-item label="改进措施">
-          <el-input v-model="form.measure" type="textarea" :rows="2" placeholder="如:机内上限 24→12" />
+          <el-input v-model="form.measure" type="textarea" :rows="2" placeholder="如:机内上限 24→12" @input="measureTouched = true" />
         </el-form-item>
         <el-form-item label="验证指标">
           <el-select

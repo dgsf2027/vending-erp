@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import EntityCheckupCard from '@/components/ai/EntityCheckupCard.vue'
 import {
   taskApi,
   ROLE_LABELS,
@@ -169,9 +170,9 @@ const qualityBars = computed(() => {
         <div class="tk"><i :style="{ width: (b.value ?? 0) + '%' }" :class="{ warn: b.value != null && b.value < 90 }"></i></div>
         <span class="vl num">{{ b.value == null ? '—' : b.value + '%' }}</span>
       </div>
-      <p class="mini" style="margin: 8px 0 0">
-        🤖 <b>AI 工作画像</b>(把上面的数说成一段人话+改进建议):<span class="chip c-gray">里程碑 4 开放(AI 全家桶)</span>
-      </p>
+      <div v-if="name" style="margin-top: 10px">
+        <EntityCheckupCard kind="staff" :entity-id="name" />
+      </div>
     </div>
 
     <div class="two-col">

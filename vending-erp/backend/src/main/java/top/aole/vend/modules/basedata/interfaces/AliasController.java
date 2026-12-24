@@ -64,6 +64,14 @@ public class AliasController {
         return R.ok(aliasService.confirmPending(id, req.getProductId(), Operators.resolve(userName)));
     }
 
+    @ApiOperation("24h 内撤销 AI 自动归集并恢复待绑定队列")
+    @PostMapping("/alias-pending/{id}/revoke-auto")
+    public R<Void> revokeAuto(@PathVariable Long id,
+                              @RequestHeader(value = Operators.HEADER, required = false) String userName) {
+        aliasService.revokeAutoPending(id, Operators.resolve(userName));
+        return R.ok();
+    }
+
     @ApiOperation("忽略待绑定项")
     @PostMapping("/alias-pending/{id}/ignore")
     public R<Void> ignorePending(@PathVariable Long id,

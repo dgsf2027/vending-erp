@@ -1,15 +1,23 @@
 package top.aole.vend.modules.imports.service;
 
 import cn.hutool.core.util.StrUtil;
+import cn.hutool.crypto.digest.DigestUtil;
 import cn.hutool.json.JSONObject;
 import cn.hutool.json.JSONUtil;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import top.aole.vend.modules.ai.domain.AiScenes;
+import top.aole.vend.modules.ai.domain.LlmReply;
+import top.aole.vend.modules.ai.service.AiPiiSanitizer;
+import top.aole.vend.modules.ai.service.AiPromptGuard;
 import top.aole.vend.modules.ai.service.LlmGateway;
+import top.aole.vend.modules.imports.domain.entity.ImportColmap;
+import top.aole.vend.modules.imports.dto.ImportDtos;
 import top.aole.vend.modules.imports.dto.ImportDtos.FixMapping;
 import top.aole.vend.modules.imports.dto.ImportDtos.FixSuggestResp;
+import top.aole.vend.modules.imports.mapper.ImportColmapMapper;
 import top.aole.vend.modules.imports.service.ImportService.FixContext;
 
 import java.math.BigDecimal;
@@ -21,16 +29,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-/**
- * 接入点#9 · 导入自愈(IMPORT_FIX)。
- *
- * 场景:厂家改了后台导出模板(列改名/换序),导入中心报"缺必填列"。
- * 做法(§4.11 站巨人上 + 铁律"LLM 永不算数"):
- *   1. 规则按表头字符相似度**先猜**一版映射(真活儿规则干);
- *   2. LLM 只**复核纠正**(且只允许选文件里真实存在的表头),mock/失败自动落回规则初猜;
- *   3. 用户在前端确认/微调后 applyFix 重新校验 → confirm 时按映射把表头改回期望名。
- * 全程走 LlmGateway:24h 幂等 + 透明四件套落 llm_call_log(前端🔬据 llmCallId 拉过程)。
- */
 @Slf4j
 @Service
 @RequiredArgsConstructor
@@ -38,9 +36,9 @@ public class ImportFixService {
 
     private final ImportService importService;
     private final LlmGateway llmGateway;
+    private final ImportColmapMapper importColmapMapper;
 
-    private static final String PROMPT_FP = "importfix-v1";
-    /** 自动预选的最低相似度(低于此只留候选,不乱填) */
+    private static final String PROMPT_FP = "importfix-v2";
     private static final double SUGGEST_THRESHOLD = 0.5;
 
     public FixSuggestResp suggest(String token, boolean force) {
@@ -54,7 +52,34 @@ public class ImportFixService {
             return resp;
         }
 
-        // ① 规则模糊匹配打底:每个缺失期望列 → 最相似的实际表头
+        if (!force) {
+            ImportColmap mem = findMemory(ctx);
+            if (mem != null && StrUtil.isNotBlank(mem.getColumnMapJson())) {
+                List<FixMapping> memMappings = buildFromMemory(ctx, mem);
+                if (memMappings != null) {
+                    mem.setHitCount((mem.getHitCount() == null ? 1 : mem.getHitCount()) + 1);
+                    importColmapMapper.updateById(mem);
+                    LlmGateway.GatewayResult rec = llmGateway.record(LlmGateway.LlmTask.builder()
+                            .scene(AiScenes.IMPORT_FIX)
+                            .sceneLabel("导入自愈(模板记忆):" + ctx.getFileType())
+                            .bizKey("mem:" + ctx.getFileType() + ":" + headerMd5(ctx))
+                            .prompt("memory-hit:" + headerMd5(ctx))
+                            .reasoning("0ms 命中历史已确认表头指纹(" + mem.getHitCount() + "次),免调大模型")
+                            .inputDigest(inputDigest(ctx))
+                            .confidence(computeConfidence(ctx, memMappings))
+                            .confidenceSource("computed")
+                            .promptFingerprint(PROMPT_FP)
+                            .build(), LlmReply.rule(mem.getColumnMapJson()), false);
+                    resp.setMappings(memMappings);
+                    resp.setLlmCallId(rec.getCall().getId());
+                    resp.setMemoryHit(true);
+                    resp.setMode("历史模板记忆(0ms命中)");
+                    resp.setConfidence(computeConfidence(ctx, memMappings));
+                    return resp;
+                }
+            }
+        }
+
         List<FixMapping> mappings = new ArrayList<>();
         Set<String> used = new HashSet<>();
         for (String expected : ctx.getMissingExpected()) {
@@ -63,8 +88,6 @@ public class ImportFixService {
             m.setRequired(isRequired(ctx, expected));
             List<String> ranked = rankCandidates(expected, ctx.getHeaders(), used);
             m.setCandidates(ranked);
-            // 只有相似度够高(≥0.5)才自动预选,避免"货道号←订单号"这种弱匹配乱填;
-            // 弱匹配仍留在候选里供人工下拉选。
             if (!ranked.isEmpty() && similarity(expected, ranked.get(0)) >= SUGGEST_THRESHOLD) {
                 m.setSuggested(ranked.get(0));
                 used.add(ranked.get(0));
@@ -75,13 +98,12 @@ public class ImportFixService {
             mappings.add(m);
         }
 
-        // ② LLM 复核纠正(mock/失败 → 落回规则初猜)
         LlmGateway.GatewayResult r = llmGateway.invoke(LlmGateway.LlmTask.builder()
                 .scene(AiScenes.IMPORT_FIX)
                 .sceneLabel("导入自愈:" + ctx.getFileType())
-                .bizKey(bizKey(ctx))
+                .bizKey(ctx.getFileType() + ":" + headerMd5(ctx))
                 .prompt(buildPrompt(ctx, mappings))
-                .reasoning("规则按表头字符相似度初猜,LLM 复核纠正;只允许选文件里真实存在的表头。")
+                .reasoning("规则按表头字符相似度初猜,8200 中台复核纠正;只允许选文件里真实存在的表头。")
                 .inputDigest(inputDigest(ctx))
                 .confidence(computeConfidence(ctx, mappings))
                 .confidenceSource("computed")
@@ -93,12 +115,104 @@ public class ImportFixService {
 
         resp.setMappings(mappings);
         resp.setLlmCallId(r.getCall().getId());
-        resp.setMode(StrUtil.startWith(r.getCall().getModel(), "mock") ? "规则初猜(mock断路)" : "AI 复核");
+        String model = r.getCall().getModel();
+        if (r.isDegraded()) {
+            resp.setMode("规则初猜(AI降级0ms兜底)");
+        } else if (StrUtil.startWith(model, "mock") || "rule-0ms".equals(model)) {
+            resp.setMode("规则初猜(mock断路)");
+        } else {
+            resp.setMode("AI 复核");
+        }
         resp.setConfidence(computeConfidence(ctx, mappings));
         return resp;
     }
 
-    // ---------------- helpers ----------------
+    public ImportDtos.PreviewResp applyAndRemember(String token, Map<String, String> columnMap) {
+        FixContext beforeCtx = null;
+        try {
+            beforeCtx = importService.peekForFix(token);
+        } catch (RuntimeException ignore) {}
+
+        ImportDtos.PreviewResp resp = importService.applyFix(token, columnMap);
+        if (beforeCtx != null && resp.isColumnsOk() && columnMap != null && !columnMap.isEmpty()) {
+            saveMemory(beforeCtx, columnMap);
+        }
+        return resp;
+    }
+
+    private void saveMemory(FixContext ctx, Map<String, String> columnMap) {
+        Map<String, String> clean = new LinkedHashMap<>();
+        Set<String> validHeaders = new HashSet<>(ctx.getHeaders());
+        for (Map.Entry<String, String> e : columnMap.entrySet()) {
+            if (StrUtil.isNotBlank(e.getKey()) && StrUtil.isNotBlank(e.getValue()) && validHeaders.contains(e.getValue())) {
+                clean.put(e.getKey().trim(), e.getValue().trim());
+            }
+        }
+        if (clean.isEmpty()) return;
+        String md5 = headerMd5(ctx);
+        ImportColmap existing = findMemory(ctx);
+        if (existing == null) {
+            ImportColmap row = new ImportColmap();
+            row.setTenantId("000000");
+            row.setFileType(ctx.getFileType());
+            row.setHeaderMd5(md5);
+            row.setHeadersJson(JSONUtil.toJsonStr(ctx.getHeaders()));
+            row.setColumnMapJson(JSONUtil.toJsonStr(clean));
+            row.setHitCount(1);
+            importColmapMapper.insert(row);
+        } else {
+            existing.setColumnMapJson(JSONUtil.toJsonStr(clean));
+            existing.setHitCount((existing.getHitCount() == null ? 0 : existing.getHitCount()) + 1);
+            importColmapMapper.updateById(existing);
+        }
+    }
+
+    private ImportColmap findMemory(FixContext ctx) {
+        return importColmapMapper.selectOne(new LambdaQueryWrapper<ImportColmap>()
+                .eq(ImportColmap::getFileType, ctx.getFileType())
+                .eq(ImportColmap::getHeaderMd5, headerMd5(ctx))
+                .last("LIMIT 1"));
+    }
+
+    private List<FixMapping> buildFromMemory(FixContext ctx, ImportColmap mem) {
+        try {
+            JSONObject mapObj = JSONUtil.parseObj(mem.getColumnMapJson());
+            Set<String> validHeaders = new HashSet<>(ctx.getHeaders());
+            List<FixMapping> out = new ArrayList<>();
+            int matchedRequired = 0;
+            int totalRequired = 0;
+            Set<String> used = new HashSet<>();
+            for (String expected : ctx.getMissingExpected()) {
+                boolean req = isRequired(ctx, expected);
+                if (req) totalRequired++;
+                FixMapping fm = new FixMapping();
+                fm.setExpected(expected);
+                fm.setRequired(req);
+                String remembered = mapObj.getStr(expected);
+                List<String> candidates = rankCandidates(expected, ctx.getHeaders(), used);
+                if (StrUtil.isNotBlank(remembered) && validHeaders.contains(remembered)) {
+                    fm.setSuggested(remembered);
+                    fm.setReason("历史模板记忆命中(累计复用 " + (mem.getHitCount() == null ? 1 : mem.getHitCount()) + " 次)");
+                    used.add(remembered);
+                    if (!candidates.contains(remembered)) {
+                        candidates.add(0, remembered);
+                    }
+                    if (req) matchedRequired++;
+                } else {
+                    fm.setReason("记忆中无此列,请确认");
+                }
+                fm.setCandidates(candidates);
+                out.add(fm);
+            }
+            if (totalRequired > 0 && matchedRequired == 0) {
+                return null;
+            }
+            return out;
+        } catch (RuntimeException ex) {
+            log.warn("读取列映射记忆失败,降级规则重算: {}", ex.getMessage());
+            return null;
+        }
+    }
 
     private boolean isRequired(FixContext ctx, String expected) {
         for (String[] col : ctx.getSpec()) {
@@ -109,7 +223,6 @@ public class ImportFixService {
         return false;
     }
 
-    /** 按字符相似度给实际表头排序,排除已被占用的;取前 3 */
     private List<String> rankCandidates(String expected, List<String> headers, Set<String> used) {
         List<String> ranked = new ArrayList<>();
         headers.stream()
@@ -122,7 +235,6 @@ public class ImportFixService {
         return ranked;
     }
 
-    /** 相似度 = 共有不同字符数 / 较长串长度(中文单字友好) */
     private double similarity(String a, String b) {
         if (StrUtil.isBlank(a) || StrUtil.isBlank(b)) {
             return 0;
@@ -139,14 +251,14 @@ public class ImportFixService {
 
     private String buildPrompt(FixContext ctx, List<FixMapping> ruleGuess) {
         StringBuilder sb = new StringBuilder();
-        sb.append("你是数据导入的列映射助手。厂家改了导出模板,系统缺一些必填/可选列,需要把系统期望的列名对到文件里真实存在的表头。\n");
+        sb.append(AiPromptGuard.DEFENSE_PREAMBLE).append("\n");
+        sb.append("你是数据导入的列映射助手。厂家改了导出模板,请把系统期望的列名对到文件里真实存在的表头。\n");
         sb.append("文件类型:").append(ctx.getFileType()).append("\n");
-        sb.append("文件里真实存在的表头(只能从这里面选):").append(JSONUtil.toJsonStr(ctx.getHeaders())).append("\n");
         sb.append("缺失的期望列:").append(JSONUtil.toJsonStr(ctx.getMissingExpected())).append("\n");
-        sb.append("样本数据行(帮你判断列含义):").append(JSONUtil.toJsonStr(ctx.getSampleRows())).append("\n");
         sb.append("规则初猜(供参考,可纠正):").append(toRuleJson(ruleGuess)).append("\n");
-        sb.append("请只输出一个 JSON 对象,形如 {\"期望列名\":\"文件表头名\"};");
-        sb.append("值必须是上面真实表头之一,判断不了就填 null;不要输出任何解释文字或代码块标记。");
+        sb.append(AiPromptGuard.wrapUntrusted("headers", AiPiiSanitizer.sanitize(JSONUtil.toJsonStr(ctx.getHeaders())))).append("\n");
+        sb.append(AiPromptGuard.wrapUntrusted("sample_rows", AiPiiSanitizer.sanitize(JSONUtil.toJsonStr(ctx.getSampleRows())))).append("\n");
+        sb.append("请只输出一个 JSON 对象,形如 {\"期望列名\":\"文件表头名\"};值必须是 headers 中真实表头之一,判断不了填 null。");
         return sb.toString();
     }
 
@@ -175,32 +287,27 @@ public class ImportFixService {
                 .filter(FixMapping::isRequired)
                 .filter(m -> StrUtil.isNotBlank(m.getSuggested()))
                 .count();
-        return BigDecimal.valueOf(reqHit).divide(BigDecimal.valueOf(reqMissing), 2, RoundingMode.HALF_UP);
+        return BigDecimal.valueOf(reqHit)
+                .divide(BigDecimal.valueOf(reqMissing), 2, RoundingMode.HALF_UP);
     }
 
-    /** 解析 LLM 的 JSON 输出;只接受值∈真实表头的项,覆盖规则初猜。解析失败静默保留规则版 */
-    private void applyLlmOverride(String output, List<FixMapping> mappings, List<String> headers) {
-        if (StrUtil.isBlank(output)) {
-            return;
-        }
+    private void applyLlmOverride(String output, List<FixMapping> mappings, List<String> validHeaders) {
+        if (StrUtil.isBlank(output)) return;
         String json = extractJson(output);
-        if (json == null) {
-            return;
-        }
+        if (json == null) return;
         JSONObject obj;
         try {
             obj = JSONUtil.parseObj(json);
-        } catch (Exception e) {
-            log.debug("[ImportFix] LLM 输出非 JSON,保留规则初猜:{}", StrUtil.brief(output, 80));
+            AiPromptGuard.assertNoDecisionKeys(obj);
+        } catch (RuntimeException e) {
+            log.warn("导入自愈 LLM 输出校验未通过,沿用规则初猜: {}", e.getMessage());
             return;
         }
-        Set<String> headerSet = new HashSet<>(headers);
+        Set<String> valid = new HashSet<>(validHeaders);
         for (FixMapping m : mappings) {
-            if (!obj.containsKey(m.getExpected())) {
-                continue;
-            }
+            if (!obj.containsKey(m.getExpected())) continue;
             String v = obj.getStr(m.getExpected());
-            if (StrUtil.isNotBlank(v) && headerSet.contains(v)) {
+            if (StrUtil.isNotBlank(v) && valid.contains(v)) {
                 if (!v.equals(m.getSuggested())) {
                     m.setSuggested(v);
                     m.setReason("AI 复核:选定「" + v + "」");
@@ -212,7 +319,6 @@ public class ImportFixService {
         }
     }
 
-    /** 从可能带代码块/前后缀的文本里抠出第一个 {...} */
     private String extractJson(String text) {
         int start = text.indexOf('{');
         int end = text.lastIndexOf('}');
@@ -226,5 +332,9 @@ public class ImportFixService {
         List<String> sorted = new ArrayList<>(ctx.getHeaders());
         sorted.sort(String::compareTo);
         return ctx.getFileType() + "|" + String.join(",", sorted);
+    }
+
+    private String headerMd5(FixContext ctx) {
+        return DigestUtil.md5Hex(bizKey(ctx));
     }
 }

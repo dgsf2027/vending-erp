@@ -53,7 +53,7 @@ public class ImportController {
     @ApiOperation("导入自愈:按确认的列映射重新校验预览(不重传文件)")
     @PostMapping("/fix/apply")
     public R<ImportDtos.PreviewResp> fixApply(@Valid @RequestBody ImportDtos.FixApplyReq req) {
-        return R.ok(importService.applyFix(req.getToken(), req.getColumnMap()));
+        return R.ok(importFixService.applyAndRemember(req.getToken(), req.getColumnMap()));
     }
 
     @ApiOperation("取批次失败行(带原始数据,供修改)")

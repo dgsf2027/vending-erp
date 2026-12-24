@@ -4,6 +4,7 @@ import cn.hutool.core.util.StrUtil;
 import cn.hutool.json.JSONObject;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import top.aole.vend.common.exception.BizException;
@@ -28,6 +29,7 @@ import java.util.Map;
  * 2. 盘差超阈:近30天已完成盘点单,差异金额合计 |Σ| > ¥50(与盘点老板确认阈值同一把尺子)
  * 3. 结算差异:结算单 差异挂起 或 |差异①|+|差异②| > ¥10
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class AnomalyService {
@@ -65,6 +67,9 @@ public class AnomalyService {
         detectSalesSwing(list);
         detectStocktakeDiff(list);
         detectSettleDiff(list);
+        detectClearanceStagnant(list);
+        detectPriceSurge(list);
+        detectStockout24h(list);
         return list;
     }
 
@@ -224,6 +229,93 @@ public class AnomalyService {
         }
     }
 
+
+    // ============================== 规则 4:清仓滞留 >30 天 (P1-1) ==============================
+    private void detectClearanceStagnant(List<Anomaly> out) {
+        try {
+            List<Map<String, Object>> rows = jdbcTemplate.queryForList(
+                    "SELECT id, sku_code AS skuCode, product_name AS productName, clearance_since AS clearanceSince "
+                            + "FROM yc_vend_product WHERE is_deleted=0 AND product_status='清仓中' "
+                            + "AND clearance_since IS NOT NULL AND clearance_since <= ?",
+                    LocalDate.now().minusDays(30));
+            for (Map<String, Object> r : rows) {
+                Anomaly a = new Anomaly();
+                a.setType("clearance-stagnant");
+                a.setKey("clearance-stagnant:" + r.get("id"));
+                a.setTitle(String.format("清仓品「%s」已滞留超 30 天(自 %s 起),建议尽快退供/换机促销/报损处置",
+                        r.get("productName"), r.get("clearanceSince")));
+                a.setSeverity("黄");
+                a.setConfidence(new BigDecimal("0.92"));
+                a.getMetrics().putAll(r);
+                out.add(a);
+            }
+        } catch (RuntimeException ex) { log.warn("[AnomalyService] 规则侦测降级跳过: {}", ex.getMessage()); }
+    }
+
+    // ============================== 规则 5:近 60 天进价环比暴涨 >20% (P1-1) ==============================
+    private void detectPriceSurge(List<Anomaly> out) {
+        try {
+            List<Map<String, Object>> rows = jdbcTemplate.queryForList(
+                    "SELECT p.id AS productId, p.product_name AS productName, "
+                            + "d1.unit_price AS latestPrice, d2.unit_price AS prevPrice "
+                            + "FROM yc_vend_product p "
+                            + "JOIN (SELECT i.product_id, i.unit_price, ROW_NUMBER() OVER (PARTITION BY i.product_id ORDER BY h.biz_date DESC, i.id DESC) rn "
+                            + "      FROM yc_vend_doc_item i JOIN yc_vend_doc_head h ON h.id=i.doc_id "
+                            + "      WHERE h.doc_type='采购入库' AND h.doc_status IN ('已确认','待结算','已结算','已完成') AND h.biz_date >= DATE_SUB(CURDATE(), INTERVAL 60 DAY) AND h.is_deleted=0 AND i.is_deleted=0 AND i.unit_price > 0) d1 "
+                            + "  ON d1.product_id=p.id AND d1.rn=1 "
+                            + "JOIN (SELECT i.product_id, i.unit_price, ROW_NUMBER() OVER (PARTITION BY i.product_id ORDER BY h.biz_date DESC, i.id DESC) rn "
+                            + "      FROM yc_vend_doc_item i JOIN yc_vend_doc_head h ON h.id=i.doc_id "
+                            + "      WHERE h.doc_type='采购入库' AND h.doc_status IN ('已确认','待结算','已结算','已完成') AND h.biz_date >= DATE_SUB(CURDATE(), INTERVAL 60 DAY) AND h.is_deleted=0 AND i.is_deleted=0 AND i.unit_price > 0) d2 "
+                            + "  ON d2.product_id=p.id AND d2.rn=2 "
+                            + "WHERE p.is_deleted=0 AND d2.unit_price > 0 AND (d1.unit_price - d2.unit_price) / d2.unit_price > 0.20 "
+                            + "LIMIT 10");
+            for (Map<String, Object> r : rows) {
+                BigDecimal latest = absOf(r.get("latestPrice"));
+                BigDecimal prev = absOf(r.get("prevPrice"));
+                BigDecimal pct = prev.signum() > 0
+                        ? latest.subtract(prev).multiply(new BigDecimal("100")).divide(prev, 1, RoundingMode.HALF_UP)
+                        : BigDecimal.ZERO;
+                Anomaly a = new Anomaly();
+                a.setType("price-surge");
+                a.setKey("price-surge:" + r.get("productId"));
+                a.setTitle(String.format("「%s」最近进价 ¥%s 较上次 ¥%s 暴涨 +%s%%,建议核查供应商报价",
+                        r.get("productName"), latest, prev, pct));
+                a.setSeverity(pct.compareTo(new BigDecimal("30")) > 0 ? "红" : "黄");
+                a.setConfidence(new BigDecimal("0.90"));
+                a.getMetrics().putAll(r);
+                a.getMetrics().put("surgePct", pct);
+                out.add(a);
+            }
+        } catch (RuntimeException ex) { log.warn("[AnomalyService] 规则侦测降级跳过: {}", ex.getMessage()); }
+    }
+
+    // ============================== 规则 6:预估 24h 内售罄高周转品 (P1-1) ==============================
+    private void detectStockout24h(List<Anomaly> out) {
+        try {
+            List<Map<String, Object>> rows = jdbcTemplate.queryForList(
+                    "SELECT r.machine_id AS machineId, m.machine_name AS machineName, "
+                            + "r.product_id AS productId, p.product_name AS productName, "
+                            + "r.current_qty AS currentStock, r.avg_daily AS avgDailySales "
+                            + "FROM yc_vend_replenish_plan r "
+                            + "JOIN yc_vend_machine m ON m.id=r.machine_id "
+                            + "JOIN yc_vend_product p ON p.id=r.product_id "
+                            + "WHERE r.is_deleted=0 AND r.plan_date=(SELECT MAX(plan_date) FROM yc_vend_replenish_plan WHERE is_deleted=0) "
+                            + "AND r.plan_type='机器补货' AND r.avg_daily >= 1 AND r.current_qty <= r.avg_daily "
+                            + "ORDER BY r.avg_daily DESC LIMIT 8");
+            for (Map<String, Object> r : rows) {
+                Anomaly a = new Anomaly();
+                a.setType("stockout-24h");
+                a.setKey("stockout-24h:" + r.get("machineId") + ":" + r.get("productId"));
+                a.setTitle(String.format("%s「%s」当前仅剩 %s 件(日均销 %s),预计 24h 内售罄",
+                        r.get("machineName"), r.get("productName"), r.get("currentStock"), r.get("avgDailySales")));
+                a.setSeverity("红");
+                a.setConfidence(new BigDecimal("0.88"));
+                a.getMetrics().putAll(r);
+                out.add(a);
+            }
+        } catch (RuntimeException ex) { log.warn("[AnomalyService] 规则侦测降级跳过: {}", ex.getMessage()); }
+    }
+
     // ============================== 置信分真算(偏离度) ==============================
 
     /** 比率偏离度→置信:dev 为偏离比率(如 0.7 = 偏离 70%),夹到 [0.50, 0.99] */
@@ -267,6 +359,12 @@ public class AnomalyService {
                 return a.getTitle() + " 建议走盘点五步向导逐行归因(先查漏导入/录错,再谈吞货被盗),差异行必须选原因。";
             case "settle-diff":
                 return a.getTitle() + " 先核对平台账单区间与系统口径(仅正常单,退款为负),两差处理完才可核销。";
+            case "clearance-stagnant":
+                return a.getTitle() + " 请在补货预警或商品档案决定退供、报损或移至热销点位促销。";
+            case "price-surge":
+                return a.getTitle() + " 建议对比二供报价或核对采购入库箱规是否误录。";
+            case "stockout-24h":
+                return a.getTitle() + " 建议优先列入今日首轮配货补满，避免断货损失毛利。";
             default:
                 return a.getTitle();
         }

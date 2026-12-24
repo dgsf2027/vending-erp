@@ -58,6 +58,7 @@ export interface ItemRow {
   sourceRefType?: string | null
   sourceRefId?: number | null
   aiDraft?: boolean
+  llmCallId?: number | null
   createTime?: string | null
   due: boolean
   dueThisWeek: boolean
@@ -77,6 +78,7 @@ export interface ItemSaveReq {
   sourceRefType?: string | null
   sourceRefId?: number | null
   aiDraft?: boolean
+  llmCallId?: number | null
 }
 
 export interface RecheckResp {

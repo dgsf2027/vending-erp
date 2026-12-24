@@ -20,7 +20,8 @@ import AnomalyRadar from '@/components/ai/AnomalyRadar.vue'
 import { supplierOverview } from '@/api/settle'
 import { pdcaApi, type ItemRow } from '@/api/pdca'
 import { finreportApi, type AssetSnapshotResp } from '@/api/finreport'
-import { aiApi } from '@/api/ai'
+import { aiApi, type DecisionCardResp, type EvidenceItem } from '@/api/ai'
+import VendDrillDownDrawer from '@/components/ai/VendDrillDownDrawer.vue'
 import LlmTransparencyBadge from '@/components/ai/LlmTransparencyBadge.vue'
 import MockBadge from '@/components/ai/MockBadge.vue'
 import ReportCenterPanel, { type ReportSubTab } from '@/components/report/ReportCenterPanel.vue'
@@ -86,6 +87,38 @@ const selectedMonth = ref<string | undefined>(undefined)
 const selectedYear = ref<string | undefined>(undefined)
 const dash = ref<DashboardResp | null>(null)
 const scopeLoading = ref(false)
+
+// ---------- P1-1 今日 2 分钟经营决策卡 ----------
+const decisionCard = ref<DecisionCardResp | null>(null)
+const decisionLoading = ref(false)
+const drillVisible = ref(false)
+const drillEvidence = computed<EvidenceItem[]>(() =>
+  decisionCard.value ? Object.values(decisionCard.value.evidenceMap ?? {}) : [],
+)
+
+async function loadDecisionCard(force = false) {
+  decisionLoading.value = true
+  try {
+    decisionCard.value = await aiApi.decisionCard('dashboard', selectedMonth.value, force)
+  } catch {
+    decisionCard.value = null
+  } finally {
+    decisionLoading.value = false
+  }
+}
+
+function sendCardFeedback(helpful: boolean) {
+  if (!decisionCard.value) return
+  aiApi.feedback({
+    scene: 'explain',
+    llmCallId: decisionCard.value.llmCallId ?? null,
+    refType: 'dashboard_decision',
+    refId: decisionCard.value.dataAsOf ?? 'today',
+    actionType: helpful ? 'ACCEPT' : 'OVERRIDE',
+    reasonNote: helpful ? '决策卡有用' : '决策卡不够准确',
+  }).catch(() => {})
+}
+
 
 type TrendMetric = 'salesAmt' | 'grossProfit' | 'purchaseAmt' | 'orderCount'
 const trendMetric = ref<TrendMetric>('salesAmt')
@@ -310,6 +343,7 @@ async function loadSnapshot() {
 }
 
 onMounted(() => {
+  loadDecisionCard(false)
   loadDashboard('month')
   loadSnapshot()
 })
@@ -497,6 +531,49 @@ onMounted(async () => {
       🚨 <b>当前有 {{ redCount }} 项经营待办 / 预警</b>（库存预警、待绑别名、资金与对账提醒等）
       <span class="go">查看并处理 →</span>
     </div>
+
+
+    <!-- P1-1 今日 2 分钟经营决策卡(顶部翻转 + 同源 factRefs 下钻) -->
+    <div class="ledger-card decision-card" data-block="dashboard-ai-decision" v-loading="decisionLoading" style="margin-bottom: 12px">
+      <div class="flex items-center justify-between flex-wrap gap-8px" style="margin-bottom: 8px">
+        <div class="flex items-center gap-6px flex-wrap">
+          <b>🧠 今日 2 分钟经营决策卡</b>
+          <span v-if="decisionCard?.dataAsOf" class="chip c-gray">截至 {{ decisionCard.dataAsOf }}</span>
+          <span v-if="decisionCard?.isStale" class="chip c-amber">⚠️ 数据滞后 {{ decisionCard.staleDays }} 天</span>
+          <MockBadge v-if="decisionCard" :mode="decisionCard.model" />
+          <LlmTransparencyBadge v-if="decisionCard?.llmCallId" :call-id="decisionCard.llmCallId" size="mini" />
+        </div>
+        <div class="flex items-center gap-6px">
+          <el-button link size="small" @click="sendCardFeedback(true)">👍 准确</el-button>
+          <el-button link size="small" @click="sendCardFeedback(false)">👎 待改</el-button>
+          <el-button link type="primary" size="small" @click="drillVisible = true">下钻证据 ›</el-button>
+          <el-button link size="small" @click="loadDecisionCard(true)">刷新</el-button>
+        </div>
+      </div>
+      <div v-if="decisionCard?.conclusions?.length" class="decision-grid">
+        <div v-for="(c, idx) in decisionCard.conclusions" :key="idx" class="decision-item" :class="'dk-' + c.kind">
+          <div class="decision-item-hd">
+            <b>{{ c.kind === 'blocker' ? '🔴' : c.kind === 'highlight' ? '✨' : c.kind === 'action' ? '⚡' : '🧭' }} {{ c.title }}</b>
+            <el-button v-if="c.actionLink" link type="primary" size="small" @click="router.push(c.actionLink)">
+              {{ c.actionLabel || '前往 →' }}
+            </el-button>
+          </div>
+          <div class="mini" style="line-height: 1.55">{{ c.summary }}</div>
+        </div>
+      </div>
+      <div v-else class="mini">正在同源聚合今日经营事实与异常预警…</div>
+    </div>
+
+    <VendDrillDownDrawer
+      v-model:visible="drillVisible"
+      title="今日 2 分钟经营决策卡"
+      :question="decisionCard?.summary"
+      :data-as-of="decisionCard?.dataAsOf"
+      logic-note="全部数字 100% 来自确定性财务与运营口径，按当前角色过滤财务敏感证据。"
+      :evidence-list="drillEvidence"
+      :llm-call-id="decisionCard?.llmCallId"
+      :model="decisionCard?.model"
+    />
 
     <!-- ==================== Tab 1: 经营总览 ==================== -->
     <div v-show="cockpitTab === 'overview'">
@@ -1837,5 +1914,30 @@ onMounted(async () => {
   .stat .vv {
     font-size: 22px;
   }
+}
+</style>
+
+<style scoped>
+.decision-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 8px;
+}
+.decision-item {
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: #fff;
+}
+.decision-item.dk-blocker { border-color: #fca5a5; background: #fef2f2; }
+.decision-item.dk-highlight { border-color: #bbf7d0; background: #f0fdf4; }
+.decision-item.dk-action { border-color: #fde68a; background: #fffbeb; }
+.decision-item-hd {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+  font-size: 13px;
 }
 </style>

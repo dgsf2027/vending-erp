@@ -3,6 +3,8 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import DocDetailDrawer from '@/components/doc/DocDetailDrawer.vue'
+import LlmTransparencyBadge from '@/components/ai/LlmTransparencyBadge.vue'
+import MockBadge from '@/components/ai/MockBadge.vue'
 import CashCheckPanel from '@/components/money/CashCheckPanel.vue'
 import ClaimPanel from '@/components/money/ClaimPanel.vue'
 import { CLAIMABLE_REASONS } from '@/api/claim'
@@ -11,7 +13,8 @@ import { pageMachines, pageProducts, type Machine } from '@/api/basedata'
 import {
   ACCOUNT_ERROR_REASONS, DIFF_REASONS,
   cancelStocktake, confirmStocktake, createStocktake, getLossStats, getStocktake,
-  listStocktakes, precheckStocktake, saveStocktakeItems, submitStocktake,
+  getStocktakeAttribution, getStocktakeLossFeedback, listStocktakes, parseStocktakeDiff, precheckStocktake, saveStocktakeItems, submitStocktake,
+  type LossFeedbackResp, type StocktakeAttributionResp,
   type LossStatRow, type PrecheckResp, type StocktakeDetail, type StocktakeListRow,
 } from '@/api/stocktake'
 import {
@@ -133,6 +136,8 @@ async function openDetail(id: number) {
     diffAmount: i.diffAmount == null ? null : Number(i.diffAmount),
   }))
   restoreDraft()
+  touchedStocktakePids.value = new Set()
+  attribution.value = null
   precheck.value = null
   if (detail.value.stStatus === '待确认') await loadPrecheck()
 }
@@ -366,12 +371,81 @@ function onActualInput(row: EditRow, e: Event) {
   const el = e.target as HTMLInputElement
   const clean = el.value.replace(/[^\d.]/g, '')
   if (clean !== el.value) el.value = clean
+  touchedStocktakePids.value.add(row.productId)
   row.actual = clean === '' ? 0 : Number(clean)
 }
 
 // ============================== 五步向导 ==============================
 
 const precheck = ref<PrecheckResp | null>(null)
+
+// ============================== P1-3 AI 速录差异 + 五步归因 + 损耗反哺 ==============================
+const quickDiffText = ref('')
+const quickDiffLoading = ref(false)
+const touchedStocktakePids = ref<Set<number>>(new Set())
+const attribution = ref<StocktakeAttributionResp | null>(null)
+const attrLoading = ref(false)
+const lossFeedback = ref<LossFeedbackResp | null>(null)
+const lossFbLoading = ref(false)
+
+async function runQuickDiff() {
+  if (!detail.value || !quickDiffText.value.trim()) {
+    ElMessage.warning('请输入差异描述，例：A03 东鹏少了2瓶 吞货')
+    return
+  }
+  quickDiffLoading.value = true
+  try {
+    const r = await parseStocktakeDiff(detail.value.id, quickDiffText.value.trim())
+    let applied = 0
+    for (const p of r.parsed) {
+      if (touchedStocktakePids.value.has(p.productId)) continue
+      const row = editRows.value.find((x) => x.productId === p.productId)
+      if (row) {
+        row.actual = Number(p.suggestedActual)
+        row.diffReason = p.suggestedReason
+        applied++
+      }
+    }
+    if (applied > 0) {
+      ElMessage.success(`已预填 ${applied} 行差异（已手改行未被覆盖），请核对后提交`)
+      quickDiffText.value = ''
+    } else if (r.unmatched.length) {
+      ElMessage.warning(`未匹配：${r.unmatched.join('；')}`)
+    }
+  } finally {
+    quickDiffLoading.value = false
+  }
+}
+
+async function loadAttribution(force = false) {
+  if (!detail.value) return
+  attrLoading.value = true
+  try {
+    attribution.value = await getStocktakeAttribution(detail.value.id, force)
+  } finally {
+    attrLoading.value = false
+  }
+}
+
+function applyAttributionRec(rec: { productId: number; suggestedReason: string; recommendOfflineExempt: boolean }) {
+  const row = editRows.value.find((x) => x.productId === rec.productId)
+  if (!row) return
+  row.diffReason = rec.suggestedReason
+  row.offlineExempt = rec.recommendOfflineExempt
+  ElMessage.success(`已采纳「${row.productName}」归因建议：${rec.suggestedReason}`)
+}
+
+async function loadLossFeedback(force = false) {
+  lossFbLoading.value = true
+  try {
+    lossFeedback.value = await getStocktakeLossFeedback(force)
+  } catch {
+    lossFeedback.value = null
+  } finally {
+    lossFbLoading.value = false
+  }
+}
+
 async function loadPrecheck() {
   if (!detail.value) return
   precheck.value = await precheckStocktake(detail.value.id)
@@ -521,6 +595,7 @@ const offReplay = onOfflineReplayed((task) => {
 })
 
 onMounted(() => {
+  loadLossFeedback(false)
   loadMachines()
   loadBarcodeMap()
   loadList().then(() => {
@@ -602,6 +677,16 @@ onUnmounted(() => {
 
       <!-- ============ 手机版卡片流(M2-5,≤768px 显示;桌面表格原样) ============ -->
       <div class="m-only st-mobile" data-block="mobile-worksheet">
+        <div v-if="editable" class="locate-bar" style="margin-bottom: 6px; background: #f0f9ff; padding: 6px; border-radius: 8px">
+          <input
+            v-model="quickDiffText"
+            class="locate-input"
+            type="text"
+            placeholder="🎙 一句话报差异（例：A03 东鹏少了2瓶 吞货）"
+            @keyup.enter="runQuickDiff"
+          />
+          <button class="locate-go" :disabled="quickDiffLoading" @click="runQuickDiff">速录</button>
+        </div>
         <div v-if="editable" class="locate-bar">
           <input
             v-model="locateQuery"
@@ -790,7 +875,20 @@ onUnmounted(() => {
                 {{ s.count }} 行 / {{ s.qty }} 件
               </div>
               <div v-if="!reasonSummary.length" class="mini">无差异行,账实全符 ✓</div>
-              <div class="mini" style="margin-top: 4px">吞货可联查该货道出货失败记录:里程碑3开放</div>
+              <div style="margin-top: 6px">
+                <el-button size="small" type="primary" plain :loading="attrLoading" @click="loadAttribution(false)">
+                  🤖 AI 辅助归因
+                </el-button>
+                <LlmTransparencyBadge v-if="attribution?.llmCallId" :call-id="attribution.llmCallId" size="mini" style="margin-left: 6px" />
+                <div v-if="attribution" class="mini" style="margin-top: 4px">
+                  <div>{{ attribution.summary }}</div>
+                  <div v-for="rec in attribution.recommendations.slice(0, 4)" :key="rec.productId" style="margin-top: 3px">
+                    <b>{{ rec.productName }}</b> → <span class="chip c-amber">{{ rec.suggestedReason }}</span>
+                    <span v-if="rec.over50BossHardStop" class="chip c-red">🔒&gt;¥50老板确认</span>
+                    <el-button v-if="editable" link type="primary" size="small" @click="applyAttributionRec(rec)">采纳</el-button>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
           <!-- 第3步 · 处理 -->
@@ -921,9 +1019,23 @@ onUnmounted(() => {
             <el-empty description="本期无损耗——账实全符 ✓" :image-size="50" />
           </template>
         </el-table>
-        <p class="mini" style="margin-top: 8px">
-          🤖 损耗按原因反哺补货参数(过期多→降机内上限)· AI 起草改进建议:里程碑 4 开放
-        </p>
+        <div class="loss-ai-box" data-block="stocktake-ai-loss" v-loading="lossFbLoading" style="margin-top: 10px; padding: 10px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px">
+          <div class="flex items-center justify-between flex-wrap gap-6px mb-6px">
+            <div class="flex items-center gap-6px flex-wrap">
+              <b>🧠 AI 损耗趋势解读与参数反哺预览</b>
+              <MockBadge v-if="lossFeedback?.insight" :mode="lossFeedback.insight.model" />
+              <LlmTransparencyBadge v-if="lossFeedback?.insight?.llmCallId" :call-id="lossFeedback.insight.llmCallId" size="mini" />
+            </div>
+            <el-button link size="small" @click="loadLossFeedback(true)">刷新</el-button>
+          </div>
+          <p v-if="lossFeedback?.insight" class="mini" style="margin: 0 0 6px; line-height: 1.7">{{ lossFeedback.insight.text }}</p>
+          <div v-if="lossFeedback?.paramHints?.length" class="mini">
+            <div v-for="h in lossFeedback.paramHints" :key="h.productId" style="margin-top: 4px; color: #92400e">
+              🟡 <b>{{ h.productName }}</b>：{{ h.note }}
+            </div>
+          </div>
+          <div v-else class="mini" style="color: #15803d">✓ 近 3 个月无连续过期报损 SKU，无需下调机内上限</div>
+        </div>
       </div>
     </div>
 

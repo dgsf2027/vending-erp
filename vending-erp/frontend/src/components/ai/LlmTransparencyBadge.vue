@@ -1,27 +1,65 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { ElMessage } from 'element-plus'
 import { aiApi, type LlmTransparency } from '@/api/ai'
 
 /**
- * 全系统唯一 AI 过程标签(全局 §4.7 铁律):AI 结论旁挂一个小标签 🔬 AI过程 →
- * 一个弹窗 Tab 切四件套(推理过程 / 完整输出 / 确信分 / 原始数据)。
- * 禁自造同类弹窗,任何 AI 结论都复用本组件,传 llm_call_id 即可。
+ * 全系统唯一 AI 过程标签(全局 §4.7 + ai-first-design 铁律5/6):
+ * 🔬 AI过程 → 四件套(推理过程 / 完整输出 / 确信分构成 / 原始数据) + 人工反馈反哺飞轮。
  */
-const props = defineProps<{ callId: number | null | undefined; size?: 'small' | 'mini' }>()
+const props = defineProps<{
+  callId: number | null | undefined
+  size?: 'small' | 'mini'
+  scene?: string
+}>()
 
 const visible = ref(false)
 const loading = ref(false)
 const data = ref<LlmTransparency | null>(null)
 const tab = ref('reasoning')
+const feedbackSent = ref<string | null>(null)
+
+function normalizeSceneKey(raw?: string | null): string {
+  const s = (raw || '').trim()
+  if (!s) return 'general'
+  if (/^[a-z0-9_]+$/.test(s)) return s
+  if (s.includes('别名')) return 'alias_auto_bind'
+  if (s.includes('采购') || s.includes('拿货')) return 'purchase_ocr'
+  if (s.includes('凭证') || s.includes('财务')) return 'ocr'
+  if (s.includes('导入')) return 'import_fix'
+  if (s.includes('查数') || s.includes('NL')) return 'nlquery'
+  if (s.includes('PDCA') || s.includes('改进')) return 'pdca'
+  if (s.includes('配置') || s.includes('参数') || s.includes('任务')) return 'config_assist'
+  return 'explain'
+}
 
 async function open() {
   if (props.callId == null) return
   visible.value = true
   loading.value = true
+  feedbackSent.value = null
   try {
     data.value = await aiApi.transparency(props.callId)
+  } catch (e: unknown) {
+    ElMessage.error((e as Error)?.message || '读取 AI 过程四件套失败')
   } finally {
     loading.value = false
+  }
+}
+
+async function sendFeedback(actionType: 'ACCEPT' | 'OVERRIDE') {
+  if (!data.value) return
+  try {
+    await aiApi.feedback({
+      scene: normalizeSceneKey(props.scene || data.value.scene),
+      llmCallId: data.value.id,
+      actionType,
+      reasonNote: actionType === 'ACCEPT' ? '用户确认AI过程准确' : '用户标记AI结论需纠偏',
+    })
+    feedbackSent.value = actionType
+    ElMessage.success(actionType === 'ACCEPT' ? '已记录正向反馈' : '已记录纠偏反馈（纳入 30 天熔断观测）')
+  } catch (e: unknown) {
+    ElMessage.error((e as Error)?.message || '反馈记录失败')
   }
 }
 
@@ -38,10 +76,15 @@ const confPct = computed(() =>
   data.value?.confidence != null ? Math.round(Number(data.value.confidence) * 100) + '%' : '—',
 )
 
-/**
- * P2-7 整改:Tab③「确信分构成」讲清"这个分怎么来的",不再重复 Tab④原始数据。
- * 依后端 confidence_source(并行票)分档说明;字段取不到 → 占位说明,绝不报错。
- */
+const execModeBadge = computed(() => {
+  const m = (data.value?.model ?? '').toLowerCase()
+  const st = data.value?.callStatus ?? ''
+  if (st === '降级' || m.startsWith('degraded')) return { cls: 'c-amber', text: '降级 · 规则兜底' }
+  if (m === 'rule-0ms') return { cls: 'c-blue', text: '0ms 本地规则直出' }
+  if (m.startsWith('mock')) return { cls: 'c-amber', text: 'Mock 占位' }
+  return { cls: 'c-green', text: '本地 8200 中台' }
+})
+
 const confSource = computed(() => (data.value?.confidenceSource ?? '').toLowerCase())
 const confBreakdown = computed(() => {
   if (data.value?.confidence == null) {
@@ -55,27 +98,13 @@ const confBreakdown = computed(() => {
     return {
       tag: '真算 · 按数据完备度/相似度',
       tagType: 'success' as const,
-      desc:
-        '本场景置信分为规则真算:= 命中/有值维度 ÷ 应有维度(或最佳候选的相似度)。' +
-        '数据越全、匹配越准,分越高。分子分母的原始取值见 ④ 原始数据。',
+      desc: '本场景置信分为规则真算:= 命中/有值维度 ÷ 应有维度(或最佳候选相似度)。数据越全、匹配越准,分越高。原始取值见 ④ 原始数据。',
     }
   }
-  if (confSource.value === 'fixed') {
-    return {
-      tag: '基准置信 · 固定档',
-      tagType: 'warning' as const,
-      desc:
-        '本场景置信分为基准置信(固定档):按结论类型给定档位(如命中模板/有数据给高档、未命中/无数据给低档),' +
-        '不随本次数据逐次真算。它表达"这类结论一般有多可信",不是本次样本的完备度。',
-    }
-  }
-  // confidence_source 取不到(旧后端/字段未返)——占位说明,不臆断真算与否
   return {
-    tag: '构成占位',
-    tagType: 'info' as const,
-    desc:
-      '置信分用于表达该结论的可信程度(来自数据完备度或相似度)。本次返回未带来源标记(confidence_source),' +
-      '故仅展示分值与占位说明;具体输入取值见 ④ 原始数据。后端补齐来源字段后,这里会显示"真算/固定档"的分档解释。',
+    tag: '基准置信 · 固定档',
+    tagType: 'warning' as const,
+    desc: '本场景置信分为基准置信(固定档):按结论类型给定保守基准,不随本次数据逐次真算。原始输入取值见 ④ 原始数据。',
   }
 })
 </script>
@@ -85,9 +114,10 @@ const confBreakdown = computed(() => {
     <button class="llm-badge" :class="{ mini: props.size === 'mini' }" @click.stop="open">
       🔬 AI过程
     </button>
-    <el-dialog v-model="visible" title="🔬 AI 过程透明(四件套)" width="640px" append-to-body>
+    <el-dialog v-model="visible" title="🔬 AI 过程透明(四件套)" width="min(660px, 94vw)" append-to-body>
       <div v-loading="loading">
         <div v-if="data" class="llm-head">
+          <span class="chip" :class="execModeBadge.cls">{{ execModeBadge.text }}</span>
           <span class="chip c-blue">模型 {{ data.model }}</span>
           <span class="chip c-gray">{{ data.scene }}</span>
           <span class="chip" :class="data.callStatus === '降级' ? 'c-amber' : 'c-green'">
@@ -112,7 +142,7 @@ const confBreakdown = computed(() => {
             </div>
             <p class="conf-desc">{{ confBreakdown.desc }}</p>
             <p class="mini" style="color: var(--ink-2, #7a6a48)">
-              说明:数字全部由规则引擎算出,LLM 只负责把话说顺、从不参与算数与打分。原始输入取值见 ④ 原始数据。
+              说明:数字全部由确定性后端规则引擎算出,本地 8200 AI 中台只负责识单与人话解读,绝不参与算账与过账。
             </p>
           </el-tab-pane>
           <el-tab-pane label="④ 原始数据" name="raw">
@@ -123,6 +153,25 @@ const confBreakdown = computed(() => {
             </p>
           </el-tab-pane>
         </el-tabs>
+        <div v-if="data" class="fb-bar">
+          <span class="mini">反哺校准：</span>
+          <el-button
+            size="small"
+            :type="feedbackSent === 'ACCEPT' ? 'success' : 'default'"
+            :disabled="!!feedbackSent"
+            @click="sendFeedback('ACCEPT')"
+          >
+            👍 准确有用
+          </el-button>
+          <el-button
+            size="small"
+            :type="feedbackSent === 'OVERRIDE' ? 'warning' : 'default'"
+            :disabled="!!feedbackSent"
+            @click="sendFeedback('OVERRIDE')"
+          >
+            👎 需纠偏(记推翻)
+          </el-button>
+        </div>
       </div>
     </el-dialog>
   </span>
@@ -181,5 +230,13 @@ const confBreakdown = computed(() => {
   max-height: 340px;
   overflow: auto;
   margin: 0;
+}
+.fb-bar {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border, #e5dcc6);
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 </style>

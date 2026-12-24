@@ -155,6 +155,8 @@ public final class ImportDtos {
         private Long llmCallId;
         /** 走了真模型还是 mock 断路 */
         private String mode;
+        /** 是否 0ms 命中历史模板列映射记忆(P0-3) */
+        private boolean memoryHit;
     }
 
     /** 请求:让 AI 猜列映射 */

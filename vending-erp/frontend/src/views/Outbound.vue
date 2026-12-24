@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
-  createManualTransfer, executeTicket, listTickets, listTransfers, ticketDetail, updateItemQty,
+  createManualTransfer, executeTicket, listTickets, listTransfers, parseQuickAdjust, ticketDetail, updateItemQty,
   verifyTicket, type PrekitItemRow, type PrekitTicketDetail, type PrekitTicketRow, type TransferRow,
 } from '@/api/prekit'
 import { pageMachines, pageProducts, type Machine, type Product } from '@/api/basedata'
@@ -66,12 +66,92 @@ const detailVisible = ref(false)
 const detailLoading = ref(false)
 const detail = ref<PrekitTicketDetail | null>(null)
 const qtyEdit = reactive<Record<number, number>>({})
-async function openDetail(row: PrekitTicketRow | { id: number }) {
+
+// ---------- P1-2 手机端一句话快调带出量(仅填草稿不自动过账,绝不覆盖已手改行) ----------
+const quickAdjustText = ref('')
+const quickAdjustLoading = ref(false)
+const touchedItems = ref<Set<number>>(new Set())
+
+async function runQuickAdjust() {
+  if (!detail.value || !quickAdjustText.value.trim()) {
+    ElMessage.warning('请输入要调整的货品与数量，如“可乐少带2瓶”')
+    return
+  }
+  quickAdjustLoading.value = true
+  try {
+    const r = await parseQuickAdjust(detail.value.ticket.id, quickAdjustText.value.trim())
+    let applied = 0
+    for (const adj of r.adjustments) {
+      if (touchedItems.value.has(adj.itemId)) continue
+      qtyEdit[adj.itemId] = Number(adj.newQty)
+      applied++
+    }
+    if (applied > 0) {
+      ElMessage.success(`已预调 ${applied} 行带出量草稿，请核对后点保存/标记已执行`)
+      quickAdjustText.value = ''
+    } else if (r.unmatched.length) {
+      ElMessage.warning(`未能匹配：${r.unmatched.join('；')}`)
+    } else {
+      ElMessage.info('对应行已由您手动修改，保持人工数值未覆盖')
+    }
+  } catch (e: unknown) {
+    ElMessage.error((e as Error)?.message || '一句话快调失败，请手动修改带出量')
+  } finally {
+    quickAdjustLoading.value = false
+  }
+}
+
+const dirtyQtyItems = computed(() => {
+  if (!detail.value) return []
+  return detail.value.items.filter(
+    (it) => qtyEdit[it.id] != null && Number(qtyEdit[it.id]) > 0 && Number(qtyEdit[it.id]) !== Number(it.qtyPlanned),
+  )
+})
+const savingQuickAdj = ref(false)
+
+async function saveDirtyQtys(showToast = true, reopenDialog = true) {
+  const dirty = dirtyQtyItems.value
+  if (!dirty.length || !detail.value) return
+  savingQuickAdj.value = true
+  try {
+    for (const item of dirty) {
+      await updateItemQty(item.id, Number(qtyEdit[item.id]))
+    }
+    if (showToast) {
+      ElMessage.success(`已保存 ${dirty.length} 项快调带出量草稿(op_log 留痕)`)
+    }
+    if (reopenDialog && detailVisible.value) {
+      await openDetail({ id: detail.value.ticket.id }, true, false)
+    }
+    await load()
+  } catch (e: unknown) {
+    ElMessage.error((e as Error)?.message || '保存带出量失败')
+    throw e
+  } finally {
+    savingQuickAdj.value = false
+  }
+}
+
+async function openDetail(row: PrekitTicketRow | { id: number }, preserveTouched = false, preserveOtherEdits = false) {
+  const prevDirty: Record<number, number> = {}
+  if (preserveOtherEdits && detail.value && detail.value.ticket.id === row.id) {
+    for (const it of detail.value.items) {
+      if (qtyEdit[it.id] != null && Number(qtyEdit[it.id]) !== Number(it.qtyPlanned)) {
+        prevDirty[it.id] = Number(qtyEdit[it.id])
+      }
+    }
+  }
   detailVisible.value = true
   detailLoading.value = true
   try {
     detail.value = await ticketDetail(row.id)
-    for (const item of detail.value.items) qtyEdit[item.id] = Number(item.qtyPlanned)
+    for (const item of detail.value.items) {
+      qtyEdit[item.id] = prevDirty[item.id] != null ? prevDirty[item.id] : Number(item.qtyPlanned)
+    }
+    if (!preserveTouched) {
+      touchedItems.value = new Set()
+      quickAdjustText.value = ''
+    }
     loadPacked(row.id)
   } finally {
     detailLoading.value = false
@@ -103,9 +183,10 @@ const editable = computed(() => detail.value?.ticket.ticketStatus === '已生成
 async function saveQty(item: PrekitItemRow) {
   const v = qtyEdit[item.id]
   if (v == null || v <= 0 || v === Number(item.qtyPlanned)) return
+  touchedItems.value.add(item.id)
   await updateItemQty(item.id, v)
   ElMessage.success(`「${item.productName}」带出量已改为 ${v}(op_log 留痕)`)
-  await openDetail({ id: item.ticketId })
+  await openDetail({ id: item.ticketId }, true, true)
   await load()
 }
 
@@ -116,6 +197,9 @@ async function doExecute(id: number, ticketNo: string) {
     { confirmButtonText: '已装箱出发', cancelButtonText: '再想想', type: 'warning' },
   )
   try {
+    if (detail.value && detail.value.ticket.id === id && dirtyQtyItems.value.length > 0) {
+      await saveDirtyQtys(false, false)
+    }
     await executeTicket(id)
   } catch (e) {
     // 断网:入离线队列,恢复后自动重传(顶部黄条提示)
@@ -464,6 +548,29 @@ async function submitManual() {
                 {{ ratePct(detail.ticket.takebackRate) }}
               </b>
             </div>
+          </div>
+          <!-- P1-2 一句话快调带出量草稿(0ms 本地规则,绝不覆盖已手改行,不自动过账) -->
+          <div v-if="editable" class="quick-adjust-bar print-hide" style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0;padding:8px 10px;background:#f4fbf7;border:1px dashed #9ec7b0;border-radius:8px;align-items:center">
+            <el-input
+              v-model="quickAdjustText"
+              size="small"
+              clearable
+              style="flex:1;min-width:180px"
+              placeholder="💬 手机一句话快调草稿：如「可乐少带2瓶，矿泉水多带3瓶」"
+              @keyup.enter="runQuickAdjust"
+            />
+            <el-button size="small" type="primary" :loading="quickAdjustLoading" @click="runQuickAdjust">
+              ⚡ 快调带出量草稿
+            </el-button>
+            <el-button
+              v-if="dirtyQtyItems.length > 0"
+              size="small"
+              type="success"
+              :loading="savingQuickAdj"
+              @click="saveDirtyQtys(true)"
+            >
+              💾 保存快调 ({{ dirtyQtyItems.length }}项)
+            </el-button>
           </div>
           <!-- 手机装箱清单卡(M2-5):SKU 大字 + 带出量大字 + 已装箱大勾选(本机存进度) -->
           <div class="m-only pk-pack-list">

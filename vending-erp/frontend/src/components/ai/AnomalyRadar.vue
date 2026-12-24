@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { aiApi, type Anomaly } from '@/api/ai'
+import { aiApi, type Anomaly, type EvidenceItem } from '@/api/ai'
+import VendDrillDownDrawer from './VendDrillDownDrawer.vue'
 import LlmTransparencyBadge from './LlmTransparencyBadge.vue'
 import MockBadge from './MockBadge.vue'
 
@@ -29,6 +30,22 @@ const redCount = computed(() => rows.value.filter((r) => r.severity === '红').l
 const loading = ref(false)
 const explains = ref<Record<string, { text: string; llmCallId: number } | undefined>>({})
 const explaining = ref<Record<string, boolean>>({})
+const drillRow = ref<Anomaly | null>(null)
+const drillVisible = ref(false)
+const drillEvidence = computed<EvidenceItem[]>(() => {
+  if (!drillRow.value) return []
+  const m = drillRow.value.metrics ?? {}
+  return Object.entries(m).map(([k, v]) => ({
+    key: k,
+    label: k,
+    value: v == null ? '—' : String(v),
+    source: `AnomalyService(${drillRow.value!.type})`,
+  }))
+})
+function openDrill(row: Anomaly) {
+  drillRow.value = row
+  drillVisible.value = true
+}
 
 /**
  * 律3 下钻:销量骤变异常 key = "sales-swing:{machineId}:{productId}",
@@ -99,6 +116,7 @@ onMounted(load)
           >
         </div>
         <div class="anomaly-actions">
+          <el-button link type="primary" size="small" @click="openDrill(row)">下钻指标 ›</el-button>
           <el-button
             v-if="!explains[row.key]"
             link
@@ -119,6 +137,13 @@ onMounted(load)
         还有 {{ hiddenCount }} 条异常(仅显 TOP {{ limit }},红灯优先)· 去 BI 经营分析看全部
       </div>
     </div>
+    <VendDrillDownDrawer
+      v-model:visible="drillVisible"
+      :title="drillRow?.title || '异常指标'"
+      logic-note="由 AnomalyService 确定性规则侦测生成，以下为原始触发指标。"
+      :evidence-list="drillEvidence"
+      :llm-call-id="drillRow ? explains[drillRow.key]?.llmCallId : null"
+    />
   </div>
 </template>
 

@@ -139,3 +139,23 @@ export function createManualTransfer(req: {
 }): Promise<{ docId: number; docNo: string; docStatus: string }> {
   return request.post('/v1/prekit/transfers', req, opHeaders())
 }
+
+
+export interface QuickAdjustItem {
+  itemId: number
+  productName: string
+  oldQty: number
+  newQty: number
+  clause: string
+}
+
+export interface QuickAdjustResp {
+  ticketId: number
+  adjustments: QuickAdjustItem[]
+  unmatched: string[]
+  sourceMode: string
+}
+
+export function parseQuickAdjust(ticketId: number, rawText: string): Promise<QuickAdjustResp> {
+  return request.post('/v1/prekit/parse-adjust', { ticketId, rawText })
+}

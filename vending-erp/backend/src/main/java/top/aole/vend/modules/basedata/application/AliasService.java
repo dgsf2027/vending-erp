@@ -6,7 +6,9 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.beans.factory.annotation.Autowired;
 import top.aole.vend.common.exception.BizException;
+import top.aole.vend.modules.ai.service.AiGovernanceService;
 import top.aole.vend.modules.basedata.domain.entity.AliasPending;
 import top.aole.vend.modules.basedata.domain.entity.SkuAlias;
 import top.aole.vend.modules.basedata.infrastructure.mapper.AliasPendingMapper;
@@ -28,6 +30,8 @@ public class AliasService {
     private final AliasPendingMapper aliasPendingMapper;
     private final ProductService productService;
     private final OpLogService opLogService;
+    @Autowired(required = false)
+    private AiGovernanceService aiGovernanceService;
     private final ProductCodeService productCodeService;
 
     /** 别名分页列表:可按商品过滤、按 编号/条码/名称 关键字搜 */
@@ -127,6 +131,75 @@ public class AliasService {
         aliasPendingMapper.updateById(pending);
         opLogService.record(operator, "确认绑定", "alias_pending", pendingId, before, pending);
         return alias;
+    }
+
+    /** 带来源标记的待绑定确认(供 T0 自动归集等显式标明 bindSource) */
+    @Transactional(rollbackFor = Exception.class)
+    public SkuAlias confirmPendingWithSource(Long pendingId, Long productId, String bindSource, String operator) {
+        AliasPending pending = aliasPendingMapper.selectById(pendingId);
+        if (pending == null) {
+            throw new BizException("待绑定项不存在:id=" + pendingId);
+        }
+        if (!"待绑定".equals(pending.getPendingStatus())) {
+            throw new BizException("该项当前状态为「" + pending.getPendingStatus() + "」,不能重复确认");
+        }
+        Dtos.BindAliasReq req = new Dtos.BindAliasReq();
+        req.setAliasCode(pending.getAliasCode());
+        req.setAliasBarcode(pending.getAliasBarcode());
+        req.setAliasName(pending.getAliasName());
+        req.setProductId(productId);
+        req.setBindSource(StrUtil.blankToDefault(bindSource, "人工"));
+        SkuAlias alias = bind(req, operator);
+
+        AliasPending before = aliasPendingMapper.selectById(pendingId);
+        pending.setPendingStatus("已绑定");
+        aliasPendingMapper.updateById(pending);
+        opLogService.record(operator, "确认绑定(" + req.getBindSource() + ")", "alias_pending", pendingId, before, pending);
+        return alias;
+    }
+
+    /** 24h 内一键撤销 T0 自动归集: 删除 sku_alias 并把 alias_pending 恢复为「待绑定」 */
+    @Transactional(rollbackFor = Exception.class)
+    public void revokeAutoPending(Long pendingId, String operator) {
+        AliasPending pending = aliasPendingMapper.selectById(pendingId);
+        if (pending == null) {
+            throw new BizException("待绑定项不存在:id=" + pendingId);
+        }
+        if (!"已绑定".equals(pending.getPendingStatus())) {
+            throw new BizException("当前状态不是已绑定,无需撤销");
+        }
+        String aliasCode = StrUtil.trimToEmpty(pending.getAliasCode());
+        String aliasBarcode = StrUtil.trimToEmpty(pending.getAliasBarcode());
+        SkuAlias existing = skuAliasMapper.selectOne(new LambdaQueryWrapper<SkuAlias>()
+                .eq(SkuAlias::getAliasCode, aliasCode)
+                .eq(SkuAlias::getAliasBarcode, aliasBarcode)
+                .last("LIMIT 1"));
+        if (existing == null || !cn.hutool.core.util.StrUtil.startWith(existing.getBindSource(), "AI-T0")) {
+            throw new BizException("仅允许撤销由 AI-T0 自动归集生成的绑定,人工绑定请走常规解绑");
+        }
+        java.time.LocalDateTime boundAt = existing.getUpdateTime() != null ? existing.getUpdateTime() : existing.getCreateTime();
+        if (boundAt != null && boundAt.plusHours(24).isBefore(java.time.LocalDateTime.now())) {
+            throw new BizException("已超过 24 小时自动归集可撤销窗口,请人工在商品档案中调整");
+        }
+        skuAliasMapper.deletePhysically(existing.getId());
+        opLogService.record(operator, "撤销AI自动绑定", "sku_alias", existing.getId(), existing, null);
+        AliasPending before = aliasPendingMapper.selectById(pendingId);
+        pending.setPendingStatus("待绑定");
+        aliasPendingMapper.updateById(pending);
+        opLogService.record(operator, "撤销AI自动绑定恢复队列", "alias_pending", pendingId, before, pending);
+        if (aiGovernanceService != null) {
+            AiGovernanceService.FeedbackReq fb = new AiGovernanceService.FeedbackReq();
+            fb.setScene("alias_auto_bind");
+            fb.setLlmCallId(pending.getLlmCallId());
+            fb.setRefType("alias_pending");
+            fb.setRefId(String.valueOf(pendingId));
+            fb.setActionType("REVOKE");
+            fb.setReasonCode("T0_REVOKE_24H");
+            fb.setReasonNote("人工24h内撤销AI-T0自动归集");
+            fb.setBeforeValue("productId=" + existing.getProductId());
+            fb.setAfterValue("待绑定");
+            aiGovernanceService.recordFeedback(fb, operator);
+        }
     }
 
     /** 忽略:不再提醒(可重新进队列由导入侧 hit_count++ 决定) */

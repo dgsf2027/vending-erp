@@ -5,7 +5,7 @@ import lombok.Data;
 import lombok.NoArgsConstructor;
 
 /**
- * LLM 单次调用返回:文本 + token 用量(mock 时用量为 0)。
+ * LLM 单次调用返回:文本 + token 用量(mock/rule 时用量为 0)。
  */
 @Data
 @NoArgsConstructor
@@ -18,10 +18,14 @@ public class LlmReply {
 
     private Integer tokensOut;
 
-    /** 实际执行方:mock / openai-compat */
+    /** 实际执行方:mock / rule-0ms / openai-compat / degraded */
     private String executor;
 
     public static LlmReply mock(String text) {
         return new LlmReply(text, 0, 0, "mock");
+    }
+
+    public static LlmReply rule(String text) {
+        return new LlmReply(text, 0, 0, "rule-0ms");
     }
 }

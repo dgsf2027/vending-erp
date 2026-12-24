@@ -4,7 +4,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import ProductSelect from '@/components/basedata/ProductSelect.vue'
 import PurchasePhotoImportDialog from '@/components/purchase/PurchasePhotoImportDialog.vue'
 import PurchaseWorkbookImportDialog from '@/components/purchase/PurchaseWorkbookImportDialog.vue'
-import type { PurchasePhotoDraft } from '@/api/purchase'
+import { previewPurchaseText, type PurchasePhotoDraft, type PurchasePhotoPreview } from '@/api/purchase'
 import RedFlushDialog from '@/components/doc/RedFlushDialog.vue'
 import CostAdjustDialog from '@/components/doc/CostAdjustDialog.vue'
 import DocDetailDrawer from '@/components/doc/DocDetailDrawer.vue'
@@ -25,6 +25,26 @@ import { calcPurchaseGross, calcPurchaseTax } from '@/utils/tax'
 
 const workbookVisible = ref(false)
 const photoImportVisible = ref(false)
+const photoInitialPreview = ref<PurchasePhotoPreview | null>(null)
+const wechatText = ref('')
+const textParsing = ref(false)
+function openPhotoDialog() {
+  photoInitialPreview.value = null
+  photoImportVisible.value = true
+}
+async function parseWechatList() {
+  if (!wechatText.value.trim()) {
+    ElMessage.warning('请先粘贴微信拿货清单文本')
+    return
+  }
+  textParsing.value = true
+  try {
+    photoInitialPreview.value = await previewPurchaseText(wechatText.value)
+    photoImportVisible.value = true
+  } finally {
+    textParsing.value = false
+  }
+}
 
 async function applyPhotoImport(draft: PurchasePhotoDraft) {
   quickReceive()
@@ -537,12 +557,49 @@ onMounted(() => {
       <div class="flow-step on">③ 确认入库<span class="mini">自动过账库存+更新采购价格本</span></div>
     </div>
 
+    <!-- AI-First 顶部翻转主投喂区(P0-2: 拍图/贴微信清单/传Excel → 三态核对 → ≤3步确认入库) -->
+    <div class="ledger-card ai-topflip-card" data-block="purchase-ai-topflip">
+      <div class="ai-topflip-head">
+        <div>
+          <h3 style="margin: 0">⚡ 智能投喂入库 <span class="chip c-green">AI-First 顶部翻转 · ≤3步入库</span></h3>
+          <p class="mini" style="margin: 4px 0 0">
+            先丢原始材料（拍送货单照片 / 粘贴微信拿货文字 / 传 Excel 表），系统 0ms 规则+8200 中台自动拆单匹品、查重、比对涨价并重算 3% 税额；你只核对 🟡 标橙项。
+          </p>
+        </div>
+        <div class="ai-topflip-btns">
+          <el-button type="primary" @click="openPhotoDialog">📷 拍照 / 传单据图</el-button>
+          <el-button @click="workbookVisible = true">📊 传 Excel 拿货表</el-button>
+          <el-button link @click="quickReceive">纯手工录单 →</el-button>
+        </div>
+      </div>
+      <div class="ai-text-bar">
+        <el-input
+          v-model="wechatText"
+          type="textarea"
+          :rows="2"
+          placeholder="或直接粘贴微信拿货清单，例如：红太阳饮料 2026-12-20&#10;东鹏特饮500ml 5箱 48元"
+        />
+        <div class="ai-text-actions">
+          <el-button type="success" :loading="textParsing" @click="parseWechatList">
+            ✨ 智能拆单核对
+          </el-button>
+          <el-button
+            size="small"
+            link
+            @click="wechatText = '供应商：日常饮料批发\n2026-12-22\n康师傅绿茶1L 5箱 38元\n东鹏特饮500ml 3箱 48元'"
+          >
+            填入示例
+          </el-button>
+        </div>
+      </div>
+    </div>
+
     <!-- 入库单历史 -->
     <div class="ledger-card">
       <h3>
         📥 采购入库单 <span class="hint">删除已入库单据时，会先核对库存和金额，再撤销入库</span>
         <span style="margin-left: auto; display: flex; gap: 8px">
-          <el-button size="small" @click="photoImportVisible = true">📷 拍照识别</el-button>
+          <el-button size="small" @click="openPhotoDialog">📷 拍照识别</el-button>
           <el-button size="small" @click="workbookVisible = true">按表格导入</el-button>
           <el-button type="primary" size="small" @click="quickReceive">⚡ 直接录入库</el-button>
         </span>
@@ -777,7 +834,7 @@ onMounted(() => {
     />
 
     <PurchaseWorkbookImportDialog v-model="workbookVisible" :suppliers="suppliers" @completed="refreshReceipts" />
-    <PurchasePhotoImportDialog v-model="photoImportVisible" :suppliers="suppliers" @import="applyPhotoImport" />
+    <PurchasePhotoImportDialog v-model="photoImportVisible" :suppliers="suppliers" :initial-preview="photoInitialPreview" @import="applyPhotoImport" />
 
     <!-- 通用单据详情抽屉(P2-3:入库单号点开即达) -->
     <DocDetailDrawer v-model="docDrawerVisible" :doc-id="docDrawerId" />
@@ -876,5 +933,80 @@ onMounted(() => {
   align-items: baseline;
   gap: 10px;
   flex-wrap: wrap;
+}
+
+.ai-topflip-card {
+  border: 1.5px solid #9ec7b0;
+  background: linear-gradient(180deg, #f4fbf7 0%, #fffdf8 100%);
+  margin-bottom: 14px;
+}
+.ai-topflip-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.ai-topflip-btns {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.ai-text-bar {
+  display: flex;
+  gap: 10px;
+  margin-top: 10px;
+  align-items: flex-start;
+}
+.ai-text-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex-shrink: 0;
+}
+@media (max-width: 768px) {
+  .flow-strip {
+    flex-direction: column;
+    gap: 6px;
+  }
+  .flow-arrow {
+    display: none;
+  }
+  .ai-text-bar {
+    flex-direction: column;
+  }
+  .ai-text-actions {
+    flex-direction: row;
+    width: 100%;
+  }
+  .receipt-list-tools,
+  .receipt-list-right {
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
+}
+
+
+@media (max-width: 768px) {
+  .ledger-page {
+    max-width: 100%;
+    overflow-x: hidden;
+  }
+  .ledger-title {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+  .ledger-title > span {
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
+  .ledger-card,
+  .ledger-note,
+  .el-card {
+    max-width: 100%;
+    min-width: 0;
+    overflow-x: auto;
+  }
 }
 </style>
