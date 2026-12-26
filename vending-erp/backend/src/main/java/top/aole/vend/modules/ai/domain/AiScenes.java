@@ -16,8 +16,8 @@ import java.util.List;
 public enum AiScenes {
 
     ALIAS("alias", "别名归集", "#1 SKU别名语义归集与防重建档:候选召回+复核置信度,人只点确认", "deepseek-v3", 1, true),
-    OCR("ocr", "凭证识别", "#2 转账截图/电子发票PDF/平台账单 → 反向起草财务单草稿(不自动过账)", "qwen-vl-plus", 1, true),
-    PURCHASE_OCR("purchase_ocr", "采购识单", "#2B 送货单照片/PDF/微信拿货文本 → 三态核对入库草稿(不自动过账)", "qwen-vl-plus", 1, true),
+    OCR("ocr", "凭证识别", "#2 转账截图/电子发票PDF/平台账单 → 反向起草财务单草稿(不自动过账)", "qwen3-vl-plus", 1, true),
+    PURCHASE_OCR("purchase_ocr", "采购识单", "#2B 送货单照片/PDF/微信拿货文本 → 三态核对入库草稿(不自动过账)", "qwen3-vl-plus", 1, true),
     EXPLAIN("explain", "解释层", "#3 驾驶舱/补货/盘点差异/结算两差/资产环比 的同源factRefs解读", "deepseek-v3", 1, true),
     ANOMALY("anomaly", "异常侦探", "#4 销量骤变/盘差/结算差/清仓滞留/涨价 → 归因叙事(规则侦测出清单)", "deepseek-v3", 2, true),
     MONTHLY("monthly", "月报起草", "#5 月度经营分析报告2分钟决策卡与综述(长上下文同源校验)", "kimi-k2", 2, true),
@@ -28,7 +28,7 @@ public enum AiScenes {
     BARGAIN("bargain", "议价助手", "#10 供应商历史进价波动+第二供应商价差→议价要点与话术", "qwen-max", 3, true),
     CHECKUP("checkup", "实体体检", "#11B 货/机/人三大实体30秒体检报告(同源facts_json+下钻)", "deepseek-v3", 2, true),
     CONFIG_ASSIST("config_assist", "规则配置", "#12B 大白话配置补货参数与固定任务+确定性试算对比", "deepseek-v3", 2, true),
-    PHOTO_COUNT("photocount", "拍照盘点", "#11 拍货道照片→视觉清点【待硬件试点】", "qwen-vl-plus", 3, false),
+    PHOTO_COUNT("photocount", "拍照盘点", "#11 拍货道照片→视觉清点【待硬件试点】", "qwen3-vl-plus", 3, false),
     CHAT_OPS("chatops", "对话入口", "#12 自由对话建单【由顶部翻转入口替代】", "kimi-k2", 3, false);
 
     private final String key;
